@@ -48,10 +48,6 @@
               "target": "Package",
               "version": "[4.2.0, )"
             },
-            "Microsoft.Extensions.Options": {
-              "target": "Package",
-              "version": "[10.0.11, )"
-            },
             "MongoDB.Driver": {
               "target": "Package",
               "version": "[3.11.0, )"
