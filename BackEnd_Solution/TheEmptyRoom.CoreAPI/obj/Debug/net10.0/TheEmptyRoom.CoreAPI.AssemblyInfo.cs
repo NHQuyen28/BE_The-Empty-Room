@@ -10,10 +10,11 @@
 using System;
 using System.Reflection;
 
+[assembly: Microsoft.Extensions.Configuration.UserSecrets.UserSecretsIdAttribute("160b2f18-ae44-49cd-aeb4-f373d1bed258")]
 [assembly: System.Reflection.AssemblyCompanyAttribute("TheEmptyRoom.CoreAPI")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+acec22a3168f515392223133177e9db46e5fa238")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+65d21d74950bc28d9bef10f7ffb129f99e90f3ee")]
 [assembly: System.Reflection.AssemblyProductAttribute("TheEmptyRoom.CoreAPI")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TheEmptyRoom.CoreAPI")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -1,0 +1,13 @@
+
+**/appsettings.Development.json
+**/appsettings.Production.json
+**/secrets.json
+.env
+
+[Bb]in/
+[Oo]bj/
+.vs/
+.vscode/
+
+.DS_Store
+Thumbs.db
