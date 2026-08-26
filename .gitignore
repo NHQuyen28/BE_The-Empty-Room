@@ -1,0 +1,36 @@
+[Oo]bj/
+[Bb]in/
+
+.vs/
+.vscode/
+.idea/
+.vsconfig
+
+*.suo
+*.user
+*.pdb
+*.opendb
+*.VC.db
+
+## Antigravity / Gemini local configs with credentials (keep templates if any)
+.codex
+
+.DS_Store
+Thumbs.db
+
+## Backend build, IDE, environment, and test artifacts
+[Ll]og/
+*.sln.docstates
+*.ide
+.gemini/config/
+**/appsettings.Development.json
+**/appsettings.Local.json
+**/appsettings.Production.json
+*.env
+*.env.*
+!.env.example
+TestResults/
+*.log
+*.tmp
+*.bak
+*.cache

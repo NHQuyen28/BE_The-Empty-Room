@@ -1,7 +1,0 @@
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\rpswa.dswa.cache.json
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.GeneratedMSBuildEditorConfig.editorconfig
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.AssemblyInfoInputs.cache
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.AssemblyInfo.cs
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.csproj.CoreCompileInputs.cache
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.MvcApplicationPartsAssemblyInfo.cache
-D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.CoreAPI\obj\Debug\net8.0\TheEmptyRoom.CoreAPI.sourcelink.json
