@@ -56,15 +56,15 @@ builder.Services.AddInfrastructureServices(builder.Configuration);
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
-{
+//if (app.Environment.IsDevelopment())
+//{
     app.UseSwagger();
     app.UseSwaggerUI(options =>
     {
         options.SwaggerEndpoint("/swagger/v1/swagger.json", "The Empty Room API v1");
         options.RoutePrefix = "swagger";
     });
-}
+//}
 
 app.UseCors("PayOSCallbacks");
 if (!app.Environment.IsDevelopment())

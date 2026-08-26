@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 3,
   "targets": {
     "net10.0": {
       "BCrypt.Net-Next/4.2.0": {
@@ -1119,41 +1119,32 @@
     ]
   },
   "packageFolders": {
-    "C:\\Users\\Yiun\\.nuget\\packages\\": {},
-    "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages": {}
+    "C:\\Users\\nguye\\.nuget\\packages\\": {}
   },
   "project": {
     "version": "1.0.0",
     "restore": {
-      "projectUniqueName": "D:\\Unity\\Projects\\BackroomsVN\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\TheEmptyRoom.CoreAPI.csproj",
+      "projectUniqueName": "D:\\DA_back-end\\BE_The-Empty-Room\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\TheEmptyRoom.CoreAPI.csproj",
       "projectName": "TheEmptyRoom.CoreAPI",
-      "projectPath": "D:\\Unity\\Projects\\BackroomsVN\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\TheEmptyRoom.CoreAPI.csproj",
-      "packagesPath": "C:\\Users\\Yiun\\.nuget\\packages\\",
-      "outputPath": "D:\\Unity\\Projects\\BackroomsVN\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\obj\\",
+      "projectPath": "D:\\DA_back-end\\BE_The-Empty-Room\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\TheEmptyRoom.CoreAPI.csproj",
+      "packagesPath": "C:\\Users\\nguye\\.nuget\\packages\\",
+      "outputPath": "D:\\DA_back-end\\BE_The-Empty-Room\\BackEnd_Solution\\TheEmptyRoom.CoreAPI\\obj\\",
       "projectStyle": "PackageReference",
-      "fallbackFolders": [
-        "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
-      ],
       "configFilePaths": [
-        "C:\\Users\\Yiun\\AppData\\Roaming\\NuGet\\NuGet.Config",
-        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
-        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
+        "C:\\Users\\nguye\\AppData\\Roaming\\NuGet\\NuGet.Config"
       ],
       "originalTargetFrameworks": [
         "net10.0"
       ],
       "sources": {
-        "C:\\Program Files (x86)\\Microsoft SDKs\\NuGetPackages\\": {},
-        "C:\\Program Files\\dotnet\\library-packs": {},
         "https://api.nuget.org/v3/index.json": {}
       },
       "frameworks": {
         "net10.0": {
-          "framework": "net10.0",
           "targetAlias": "net10.0",
           "projectReferences": {
-            "D:\\Unity\\Projects\\BackroomsVN\\BackEnd_Solution\\TheEmptyRoom.Infrastructure\\TheEmptyRoom.Infrastructure.csproj": {
-              "projectPath": "D:\\Unity\\Projects\\BackroomsVN\\BackEnd_Solution\\TheEmptyRoom.Infrastructure\\TheEmptyRoom.Infrastructure.csproj"
+            "D:\\DA_back-end\\BE_The-Empty-Room\\BackEnd_Solution\\TheEmptyRoom.Infrastructure\\TheEmptyRoom.Infrastructure.csproj": {
+              "projectPath": "D:\\DA_back-end\\BE_The-Empty-Room\\BackEnd_Solution\\TheEmptyRoom.Infrastructure\\TheEmptyRoom.Infrastructure.csproj"
             }
           }
         }
@@ -1168,11 +1159,10 @@
         "auditLevel": "low",
         "auditMode": "all"
       },
-      "SdkAnalysisLevel": "10.0.300"
+      "SdkAnalysisLevel": "10.0.100"
     },
     "frameworks": {
       "net10.0": {
-        "framework": "net10.0",
         "targetAlias": "net10.0",
         "dependencies": {
           "Microsoft.AspNetCore.Authentication.JwtBearer": {
@@ -1203,7 +1193,7 @@
             "privateAssets": "all"
           }
         },
-        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.300/PortableRuntimeIdentifierGraph.json",
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.103/PortableRuntimeIdentifierGraph.json",
         "packagesToPrune": {
           "Microsoft.AspNetCore": "(,10.0.32767]",
           "Microsoft.AspNetCore.Antiforgery": "(,10.0.32767]",
