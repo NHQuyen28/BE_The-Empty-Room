@@ -1,0 +1,9 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
+
+public class CreateCheckoutRequest
+{
+    [Required]
+    public string ItemKey { get; set; } = string.Empty;
+}

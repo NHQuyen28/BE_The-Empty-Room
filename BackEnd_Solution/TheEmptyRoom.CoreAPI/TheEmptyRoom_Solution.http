@@ -1,0 +1,67 @@
+@TheEmptyRoom_Solution_HostAddress = http://localhost:5000
+
+### 1. Get All Users (Public - No Token Required)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/Users
+Accept: application/json
+
+### 2. Register a new user
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "gamer_one",
+  "email": "gamer_one@gmail.com",
+  "password": "Password123!"
+}
+
+### 3. Register with duplicate username (Fails 400 Bad Request)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "gamer_one",
+  "email": "gamer_two@gmail.com",
+  "password": "Password123!"
+}
+
+### 4. Register with duplicate email (Fails 400 Bad Request)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "gamer_two",
+  "email": "gamer_one@gmail.com",
+  "password": "Password123!"
+}
+
+### 5. Login with Username
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "usernameOrEmail": "gamer_one",
+  "password": "Password123!"
+}
+
+### 6. Login with Email
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "usernameOrEmail": "gamer_one@gmail.com",
+  "password": "Password123!"
+}
+
+### 7. Login with Wrong Password (Fails 401 Unauthorized)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "usernameOrEmail": "gamer_one",
+  "password": "WrongPassword!"
+}
+
+### 8. Get User by ID (Public)
+@userId = 6a85d4f45926e7c5f1e734d1
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/Users/{{userId}}
+Accept: application/json

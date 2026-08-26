@@ -1,0 +1,2 @@
+D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.Infrastructure\obj\Debug\net10.0\staticwebassets.build.json
+D:\Unity\Projects\BackroomsVN\BackEnd_Solution\TheEmptyRoom.Infrastructure\obj\Debug\net10.0\staticwebassets.build.json

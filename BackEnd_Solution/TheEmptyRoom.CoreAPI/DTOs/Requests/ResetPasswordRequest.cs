@@ -1,0 +1,17 @@
+﻿using System.ComponentModel.DataAnnotations;
+
+namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
+
+public class ResetPasswordRequest
+{
+    [Required]
+    [EmailAddress]
+    public string Email { get; set; } = string.Empty;
+
+    [Required]
+    public string OTPCode { get; set; } = string.Empty;
+
+    [Required]
+    [MinLength(6, ErrorMessage = "Password must be at least 6 characters long.")]
+    public string NewPassword { get; set; } = string.Empty;
+}
