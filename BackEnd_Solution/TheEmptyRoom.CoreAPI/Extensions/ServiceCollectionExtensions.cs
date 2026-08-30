@@ -46,6 +46,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IUserPaidItemRepository, UserPaidItemRepository>();
         services.AddScoped<IPayOSPaymentService, PayOSPaymentService>();
         services.AddTransient<EmailSender>();
+        services.AddScoped<IGameSaveService, GameSaveService>();
 
         // JWT Authentication
         var jwtSettings = configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>();

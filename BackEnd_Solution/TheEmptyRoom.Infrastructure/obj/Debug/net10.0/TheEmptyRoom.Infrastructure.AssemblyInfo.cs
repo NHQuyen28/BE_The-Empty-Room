@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("TheEmptyRoom.Infrastructure")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2a743232feb3b4a519862ca0ac0e12e634e8d574")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+567cceea4ff42bec403e05e79147413032b9c060")]
 [assembly: System.Reflection.AssemblyProductAttribute("TheEmptyRoom.Infrastructure")]
 [assembly: System.Reflection.AssemblyTitleAttribute("TheEmptyRoom.Infrastructure")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
