@@ -35,4 +35,9 @@ public class User
 
     [BsonElement("verificationOTPExpiryTime")]
     public DateTime? VerificationOTPExpiryTime { get; set; }
+    [BsonElement("lastResetPasswordOTPSentAt")]
+    public DateTime? LastResetPasswordOTPSentAt { get; set; }
+
+    [BsonElement("lastVerificationOTPSentAt")]
+    public DateTime? LastVerificationOTPSentAt { get; set; }
 }

@@ -163,5 +163,55 @@ public class AuthService : IAuthService
 
         return true;
     }
+    public async Task ResendVerificationOtpAsync(string email)
+    {
+        var user = await _userRepository.GetByEmailAsync(email);
+        if (user == null)
+            throw new InvalidOperationException("User not found.");
+
+        if (user.IsEmailVerified)
+            throw new InvalidOperationException("Email is already verified.");
+
+        if (user.LastVerificationOTPSentAt.HasValue && (DateTime.UtcNow - user.LastVerificationOTPSentAt.Value).TotalSeconds < 60)
+        {
+            throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
+        }
+
+        
+        var newOtp = new Random().Next(100000, 999999).ToString();
+
+        user.VerificationOTP = newOtp;
+        user.VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
+        user.LastVerificationOTPSentAt = DateTime.UtcNow;
+
+        await _userRepository.UpdateAsync(user);
+
+        var emailBody = $"Your new verification code is: {newOtp}. It will expire in 10 minutes.";
+        await _emailSender.SendEmailAsync(user.Email, "Resend Verification Code", emailBody);
+    }
+
+    public async Task ResendForgotPasswordOtpAsync(string email)
+    {
+        var user = await _userRepository.GetByEmailAsync(email);
+
+        if (user == null || !user.IsEmailVerified)
+            return;
+
+        if (user.LastResetPasswordOTPSentAt.HasValue && (DateTime.UtcNow - user.LastResetPasswordOTPSentAt.Value).TotalSeconds < 60)
+        {
+            throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
+        }
+
+        var newOtp = new Random().Next(100000, 999999).ToString();
+
+        user.ResetPasswordOTP = newOtp;
+        user.OTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
+        user.LastResetPasswordOTPSentAt = DateTime.UtcNow;
+
+        await _userRepository.UpdateAsync(user);
+
+        var emailBody = $"Your new password reset code is: {newOtp}. It will expire in 10 minutes.";
+        await _emailSender.SendEmailAsync(user.Email, "Resend Password Reset Code", emailBody);
+    }
 
 }

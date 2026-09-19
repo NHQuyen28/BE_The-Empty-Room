@@ -127,6 +127,7 @@ public class AuthController : ControllerBase
         }
     }
 
+
     [HttpPost("verify-otp")]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request)
     {
@@ -163,4 +164,48 @@ public class AuthController : ControllerBase
             return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
         }
     }
+    [HttpPost("resend-verification-otp")]
+    public async Task<IActionResult> ResendVerificationOtp([FromBody] ForgotPasswordRequest request)
+    {
+        try
+        {
+            await _authService.ResendVerificationOtpAsync(request.Email);
+            return Ok(new ApiResponse<string>
+            {
+                Success = true,
+                Message = "If the account exists and is unverified, a new OTP has been sent."
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ApiResponse<string> { Success = false, Message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+        }
+    }
+
+    [HttpPost("resend-forgot-password-otp")]
+    public async Task<IActionResult> ResendForgotPasswordOtp([FromBody] ForgotPasswordRequest request)
+    {
+        try
+        {
+            await _authService.ResendForgotPasswordOtpAsync(request.Email);
+            return Ok(new ApiResponse<string>
+            {
+                Success = true,
+                Message = "If the email is registered, a new OTP has been sent."
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ApiResponse<string> { Success = false, Message = ex.Message });
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+        }
+    }
+
 }
