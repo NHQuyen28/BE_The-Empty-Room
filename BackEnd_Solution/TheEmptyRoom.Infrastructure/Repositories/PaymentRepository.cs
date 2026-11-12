@@ -35,11 +35,31 @@ public class PaymentRepository : IPaymentRepository
     {
         var filter = Builders<Payment>.Filter.And(
             Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
-            Builders<Payment>.Filter.Eq(payment => payment.Status, PaymentStatus.Pending));
+            Builders<Payment>.Filter.Ne(payment => payment.Status, PaymentStatus.Paid));
         var update = Builders<Payment>.Update
             .Set(payment => payment.Status, PaymentStatus.Paid)
             .Set(payment => payment.Reference, reference)
             .Set(payment => payment.PaidAt, DateTime.UtcNow);
+
+        var result = await _context.Payments.UpdateOneAsync(filter, update);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<bool> UpdateCheckoutDetailsAsync(long orderCode, string checkoutUrl, string? paymentLinkId)
+    {
+        var filter = Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode);
+        var update = Builders<Payment>.Update
+            .Set(payment => payment.CheckoutUrl, checkoutUrl)
+            .Set(payment => payment.PaymentLinkId, paymentLinkId);
+
+        var result = await _context.Payments.UpdateOneAsync(filter, update);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<bool> UpdateStatusAsync(long orderCode, string status)
+    {
+        var filter = Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode);
+        var update = Builders<Payment>.Update.Set(payment => payment.Status, status);
 
         var result = await _context.Payments.UpdateOneAsync(filter, update);
         return result.ModifiedCount > 0;

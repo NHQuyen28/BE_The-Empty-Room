@@ -5,6 +5,7 @@ using PayOS.Exceptions;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
+using TheEmptyRoom.Infrastructure.Models;
 
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
@@ -13,8 +14,18 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class PaymentsController : ControllerBase
 {
     private readonly IPayOSPaymentService _paymentService;
+    private readonly IPaymentRepository _paymentRepository;
+    private readonly ILogger<PaymentsController> _logger;
 
-    public PaymentsController(IPayOSPaymentService paymentService) => _paymentService = paymentService;
+    public PaymentsController(
+        IPayOSPaymentService paymentService,
+        IPaymentRepository paymentRepository,
+        ILogger<PaymentsController> logger)
+    {
+        _paymentService = paymentService;
+        _paymentRepository = paymentRepository;
+        _logger = logger;
+    }
 
     [HttpGet("return")]
     [AllowAnonymous]
@@ -37,6 +48,43 @@ public class PaymentsController : ControllerBase
         return PaymentCallbackPage("return");
     }
 
+    [HttpGet("cancel")]
+    [AllowAnonymous]
+    public async Task<IActionResult> PaymentCancel([FromQuery] long? orderCode)
+    {
+        if (orderCode.HasValue)
+        {
+            var payment = await _paymentRepository.GetByOrderCodeAsync(orderCode.Value);
+            if (payment != null && payment.Status == PaymentStatus.Pending)
+            {
+                await _paymentRepository.UpdateStatusAsync(orderCode.Value, PaymentStatus.Cancelled);
+            }
+        }
+        return PaymentCallbackPage("cancel");
+    }
+
+    [HttpOptions("cancel")]
+    [AllowAnonymous]
+    public IActionResult PaymentCancelOptions()
+    {
+        return NoContent();
+    }
+
+    [HttpPost("cancel")]
+    [AllowAnonymous]
+    public async Task<IActionResult> PaymentCancelPost([FromQuery] long? orderCode)
+    {
+        if (orderCode.HasValue)
+        {
+            var payment = await _paymentRepository.GetByOrderCodeAsync(orderCode.Value);
+            if (payment != null && payment.Status == PaymentStatus.Pending)
+            {
+                await _paymentRepository.UpdateStatusAsync(orderCode.Value, PaymentStatus.Cancelled);
+            }
+        }
+        return PaymentCallbackPage("cancel");
+    }
+
     private ContentResult PaymentCallbackPage(string callback)
     {
         var message = $"{{\"unityPayment\":\"{callback}\"}}";
@@ -52,18 +100,27 @@ public class PaymentsController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
 
-        var payment = await _paymentService.GetStatusAsync(userId, orderCode);
-        if (payment is null)
-            return NotFound(ApiResponse<object>.Fail("Payment not found."));
-
-        return Ok(ApiResponse<PaymentResponse>.Ok(new PaymentResponse
+        try
         {
-            OrderCode = payment.OrderCode,
-            Amount = payment.Amount,
-            CheckoutUrl = payment.CheckoutUrl,
-            Status = payment.Status,
-            PaidAt = payment.PaidAt
-        }, "Payment status retrieved."));
+            var payment = await _paymentService.GetStatusAsync(userId, orderCode);
+            if (payment is null)
+                return NotFound(ApiResponse<object>.Fail("Payment not found."));
+
+            return Ok(ApiResponse<PaymentResponse>.Ok(new PaymentResponse
+            {
+                OrderCode = payment.OrderCode,
+                Amount = payment.Amount,
+                CheckoutUrl = payment.CheckoutUrl,
+                Status = payment.Status,
+                PaidAt = payment.PaidAt
+            }, "Payment status retrieved."));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in GetStatus for order {OrderCode}.", orderCode);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while retrieving payment status."));
+        }
     }
 
     [HttpPost("checkout")]
@@ -101,6 +158,12 @@ public class PaymentsController : ControllerBase
         {
             return StatusCode(StatusCodes.Status502BadGateway,
                 ApiResponse<object>.Fail($"PayOS checkout failed: {ex.Message}"));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in CreateCheckout.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while creating checkout."));
         }
     }
 }

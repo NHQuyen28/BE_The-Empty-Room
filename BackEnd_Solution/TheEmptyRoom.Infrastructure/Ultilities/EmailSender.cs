@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Mail;
 using Microsoft.Extensions.Configuration;
 
@@ -16,18 +16,21 @@ public class EmailSender
     public async Task SendEmailAsync(string toEmail, string subject, string body)
     {
         var smtpServer = _configuration["EmailSettings:SmtpServer"];
-        var smtpPort = int.Parse(_configuration["EmailSettings:SmtpPort"]!);
+        if (!int.TryParse(_configuration["EmailSettings:SmtpPort"], out var smtpPort))
+        {
+            smtpPort = 587;
+        }
         var senderEmail = _configuration["EmailSettings:SenderEmail"];
         var senderPassword = _configuration["EmailSettings:SenderPassword"];
         var senderName = _configuration["EmailSettings:SenderName"];
 
-        var client = new SmtpClient(smtpServer, smtpPort)
+        using var client = new SmtpClient(smtpServer, smtpPort)
         {
             Credentials = new NetworkCredential(senderEmail, senderPassword),
             EnableSsl = true
         };
 
-        var mailMessage = new MailMessage
+        using var mailMessage = new MailMessage
         {
             From = new MailAddress(senderEmail!, senderName),
             Subject = subject,

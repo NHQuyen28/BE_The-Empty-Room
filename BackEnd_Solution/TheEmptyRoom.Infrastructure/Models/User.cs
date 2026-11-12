@@ -40,4 +40,10 @@ public class User
 
     [BsonElement("lastVerificationOTPSentAt")]
     public DateTime? LastVerificationOTPSentAt { get; set; }
+
+    [BsonElement("verificationAttempts")]
+    public int VerificationAttempts { get; set; } = 0;
+
+    [BsonElement("resetPasswordAttempts")]
+    public int ResetPasswordAttempts { get; set; } = 0;
 }

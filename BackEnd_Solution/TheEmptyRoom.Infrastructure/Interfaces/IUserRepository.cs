@@ -5,6 +5,7 @@ namespace TheEmptyRoom.Infrastructure.Interfaces;
 public interface IUserRepository
 {
     Task<List<User>> GetAllAsync();
+    Task<List<User>> GetAllAsync(int page, int pageSize);
     Task<User?> GetByIdAsync(string id);
     Task<User?> GetByUsernameAsync(string username);
     Task<User?> GetByEmailAsync(string email);
@@ -13,4 +14,5 @@ public interface IUserRepository
     Task<bool> ExistsByEmailAsync(string email);
     Task<User> CreateAsync(User user);
     Task UpdateAsync(User user);
+    Task DeleteAsync(string id);
 }

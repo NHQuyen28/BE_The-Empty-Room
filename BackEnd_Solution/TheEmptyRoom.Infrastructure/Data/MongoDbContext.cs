@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Models;
@@ -8,10 +9,12 @@ public class MongoDbContext
 {
     private readonly IMongoDatabase _database;
     private readonly MongoDbSettings _settings;
+    private readonly ILogger<MongoDbContext> _logger;
 
-    public MongoDbContext(IOptions<MongoDbSettings> settings)
+    public MongoDbContext(IOptions<MongoDbSettings> settings, ILogger<MongoDbContext> logger)
     {
         _settings = settings.Value;
+        _logger = logger;
         var client = new MongoClient(_settings.ConnectionString);
         _database = client.GetDatabase(_settings.DatabaseName);
         InitializeIndexes();
@@ -64,9 +67,9 @@ public class MongoDbContext
                 ownershipIndex,
                 new CreateIndexOptions { Unique = true, Name = "ux_user_paid_items_owner_item" }));
         }
-        catch
+        catch (Exception ex)
         {
-            // Allow silent continuation if indexes already exist or connection initializes lazily
+            _logger.LogWarning(ex, "Index creation skipped or encountered an issue during MongoDB startup.");
         }
     }
 }

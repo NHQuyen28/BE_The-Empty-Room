@@ -47,6 +47,37 @@ public class PayOSPaymentService : IPayOSPaymentService
         if (payment is null)
             return null;
 
+        if (payment.Status == PaymentStatus.Pending && IsConfigured)
+        {
+            try
+            {
+                var payOsOrder = await _client.PaymentRequests.GetAsync(orderCode);
+                if (payOsOrder != null)
+                {
+                    var statusStr = payOsOrder.Status.ToString();
+                    if (string.Equals(statusStr, "PAID", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var marked = await _paymentRepository.MarkPaidAsync(orderCode, null);
+                        if (marked || payment.Status == PaymentStatus.Paid)
+                        {
+                            await _userPaidItemRepository.GrantAsync(payment.UserId, payment.PaidItemId, orderCode);
+                            payment.Status = PaymentStatus.Paid;
+                            payment.PaidAt = DateTime.UtcNow;
+                        }
+                    }
+                    else if (string.Equals(statusStr, "CANCELLED", StringComparison.OrdinalIgnoreCase))
+                    {
+                        await _paymentRepository.UpdateStatusAsync(orderCode, PaymentStatus.Cancelled);
+                        payment.Status = PaymentStatus.Cancelled;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to poll PayOS API directly for order {OrderCode}.", orderCode);
+            }
+        }
+
         return new PaymentStatusResult
         {
             OrderCode = payment.OrderCode,
@@ -72,15 +103,30 @@ public class PayOSPaymentService : IPayOSPaymentService
         if (await _userPaidItemRepository.ExistsAsync(userId, item.Id!))
             throw new InvalidOperationException("Premium item has already been purchased.");
 
-        var orderCode = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 999);
         while (await _paymentRepository.GetByOrderCodeAsync(orderCode) is not null)
             orderCode++;
 
         var description = $"{_settings.DescriptionPrefix}{RandomNumberGenerator.GetInt32(100000, 1000000)}";
+        var billedAmount = (int)Math.Round(item.Price, MidpointRounding.AwayFromZero);
+        
+        var payment = new Payment
+        {
+            UserId = userId,
+            PaidItemId = item.Id!,
+            OrderCode = orderCode,
+            Amount = billedAmount,
+            Description = description,
+            CheckoutUrl = string.Empty,
+            Status = PaymentStatus.Pending,
+            CreatedAt = DateTime.UtcNow
+        };
+        await _paymentRepository.CreateAsync(payment);
+
         var request = new CreatePaymentLinkRequest
         {
             OrderCode = orderCode,
-            Amount = (int)Math.Round(item.Price, MidpointRounding.AwayFromZero),
+            Amount = billedAmount,
             Description = description,
             ReturnUrl = _settings.ReturnUrl,
             CancelUrl = _settings.CancelUrl
@@ -91,22 +137,14 @@ public class PayOSPaymentService : IPayOSPaymentService
         {
             response = await _client.PaymentRequests.CreateAsync(request);
         }
-        catch (ApiException ex)
+        catch (Exception ex)
         {
             _logger.LogError(ex, "PayOS payment creation failed for order {OrderCode}.", orderCode);
+            await _paymentRepository.UpdateStatusAsync(orderCode, PaymentStatus.Cancelled);
             throw;
         }
 
-        await _paymentRepository.CreateAsync(new Payment
-        {
-            UserId = userId,
-            PaidItemId = item.Id!,
-            OrderCode = orderCode,
-            Amount = item.Price,
-            Description = description,
-            CheckoutUrl = response.CheckoutUrl ?? string.Empty,
-            PaymentLinkId = response.PaymentLinkId
-        });
+        await _paymentRepository.UpdateCheckoutDetailsAsync(orderCode, response.CheckoutUrl ?? string.Empty, response.PaymentLinkId);
 
         return response;
     }
@@ -124,19 +162,41 @@ public class PayOSPaymentService : IPayOSPaymentService
             return false;
         }
 
-        if (!webhook.Success && !string.Equals(data.Code, "00", StringComparison.Ordinal))
+        if (!webhook.Success || !string.Equals(data.Code, "00", StringComparison.Ordinal))
+        {
+            var paymentForCancel = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
+            if (paymentForCancel != null && paymentForCancel.Status == PaymentStatus.Pending)
+            {
+                await _paymentRepository.UpdateStatusAsync(data.OrderCode, PaymentStatus.Cancelled);
+            }
             return false;
+        }
 
         var payment = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
         if (payment is null || payment.Amount != data.Amount)
             return false;
 
         if (payment.Status == PaymentStatus.Paid)
-            return true;
+        {
+            return await _userPaidItemRepository.GrantAsync(
+                payment.UserId,
+                payment.PaidItemId,
+                data.OrderCode);
+        }
 
         var markedPaid = await _paymentRepository.MarkPaidAsync(data.OrderCode, data.Reference);
         if (!markedPaid)
+        {
+            var reloaded = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
+            if (reloaded?.Status == PaymentStatus.Paid)
+            {
+                return await _userPaidItemRepository.GrantAsync(
+                    reloaded.UserId,
+                    reloaded.PaidItemId,
+                    data.OrderCode);
+            }
             return false;
+        }
 
         return await _userPaidItemRepository.GrantAsync(
             payment.UserId,

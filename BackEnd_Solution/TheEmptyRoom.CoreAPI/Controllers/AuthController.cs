@@ -10,10 +10,12 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly IAuthService _authService;
+    private readonly ILogger<AuthController> _logger;
 
-    public AuthController(IAuthService authService)
+    public AuthController(IAuthService authService, ILogger<AuthController> logger)
     {
         _authService = authService;
+        _logger = logger;
     }
 
     /// <summary>
@@ -37,13 +39,18 @@ public class AuthController : ControllerBase
         {
             var user = await _authService.RegisterAsync(request.Username, request.Email, request.Password);
 
-
             return StatusCode(StatusCodes.Status201Created,
-               ApiResponse<object>.Ok(null, "Registration successful. Please check your email for the verification code."));
+               ApiResponse<object?>.Ok(null, "Registration successful. Please check your email for the verification code."));
         }
         catch (InvalidOperationException ex)
         {
             return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in Register.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during registration."));
         }
     }
 
@@ -83,20 +90,30 @@ public class AuthController : ControllerBase
         {
             return Unauthorized(ApiResponse<object>.Fail(ex.Message));
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in Login.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during login."));
+        }
     }
+
     [HttpPost("verify-email")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyOtpRequest request)
     {
         try
         {
             bool isValid = await _authService.VerifyEmailAsync(request.Email, request.OTPCode);
-            if (!isValid) return BadRequest(new ApiResponse<string> { Success = false, Message = "Invalid or expired verification code." });
+            if (!isValid)
+                return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked verification code."));
 
-            return Ok(new ApiResponse<string> { Success = true, Message = "Email verified successfully! You can now log in." });
+            return Ok(ApiResponse<string?>.Ok(null, "Email verified successfully! You can now log in."));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in VerifyEmail.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during email verification."));
         }
     }
 
@@ -106,27 +123,19 @@ public class AuthController : ControllerBase
         try
         {
             await _authService.GenerateAndSendOtpAsync(request.Email);
-            return Ok(new ApiResponse<string>
-            {
-                Success = true,
-                Message = "If the email is registered, an OTP has been sent."
-            });
+            return Ok(ApiResponse<string?>.Ok(null, "If the email is registered, an OTP has been sent."));
         }
-        catch (UnauthorizedAccessException)
+        catch (InvalidOperationException ex)
         {
-            // For security reasons, we don't reveal whether the email exists or not.
-            return Ok(new ApiResponse<string>
-            {
-                Success = true,
-                Message = "If the email is registered, an OTP has been sent."
-            });
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in ForgotPassword.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while processing forgot password."));
         }
     }
-
 
     [HttpPost("verify-otp")]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request)
@@ -136,14 +145,16 @@ public class AuthController : ControllerBase
             bool isValid = await _authService.VerifyOtpAsync(request.Email, request.OTPCode);
             if (!isValid)
             {
-                return BadRequest(new ApiResponse<string> { Success = false, Message = "Invalid or expired OTP." });
+                return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked OTP."));
             }
 
-            return Ok(new ApiResponse<string> { Success = true, Message = "OTP is valid." });
+            return Ok(ApiResponse<string?>.Ok(null, "OTP is valid."));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in VerifyOtp.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during OTP verification."));
         }
     }
 
@@ -153,36 +164,37 @@ public class AuthController : ControllerBase
         try
         {
             await _authService.ResetPasswordAsync(request.Email, request.OTPCode, request.NewPassword);
-            return Ok(new ApiResponse<string> { Success = true, Message = "Password has been reset successfully." });
+            return Ok(ApiResponse<string?>.Ok(null, "Password has been reset successfully."));
         }
         catch (InvalidOperationException ex)
         {
-            return BadRequest(new ApiResponse<string> { Success = false, Message = ex.Message });
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in ResetPassword.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during password reset."));
         }
     }
+
     [HttpPost("resend-verification-otp")]
     public async Task<IActionResult> ResendVerificationOtp([FromBody] ForgotPasswordRequest request)
     {
         try
         {
             await _authService.ResendVerificationOtpAsync(request.Email);
-            return Ok(new ApiResponse<string>
-            {
-                Success = true,
-                Message = "If the account exists and is unverified, a new OTP has been sent."
-            });
+            return Ok(ApiResponse<string?>.Ok(null, "If the account exists and is unverified, a new OTP has been sent."));
         }
         catch (InvalidOperationException ex)
         {
-            return BadRequest(new ApiResponse<string> { Success = false, Message = ex.Message });
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in ResendVerificationOtp.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while resending verification OTP."));
         }
     }
 
@@ -192,20 +204,17 @@ public class AuthController : ControllerBase
         try
         {
             await _authService.ResendForgotPasswordOtpAsync(request.Email);
-            return Ok(new ApiResponse<string>
-            {
-                Success = true,
-                Message = "If the email is registered, a new OTP has been sent."
-            });
+            return Ok(ApiResponse<string?>.Ok(null, "If the email is registered, a new OTP has been sent."));
         }
         catch (InvalidOperationException ex)
         {
-            return BadRequest(new ApiResponse<string> { Success = false, Message = ex.Message });
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
         }
         catch (Exception ex)
         {
-            return StatusCode(500, new ApiResponse<string> { Success = false, Message = ex.Message });
+            _logger.LogError(ex, "Unexpected error in ResendForgotPasswordOtp.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while resending reset password OTP."));
         }
     }
-
 }

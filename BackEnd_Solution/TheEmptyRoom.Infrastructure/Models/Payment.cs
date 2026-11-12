@@ -22,6 +22,7 @@ public class Payment
     public string PaidItemId { get; set; } = string.Empty;
 
     public long OrderCode { get; set; }
+    [BsonRepresentation(BsonType.Decimal128)]
     public decimal Amount { get; set; }
     public string Description { get; set; } = string.Empty;
     public string CheckoutUrl { get; set; } = string.Empty;

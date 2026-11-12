@@ -33,11 +33,6 @@ public static class ServiceCollectionExtensions
             });
         });
 
-        // JWT Configuration
-        services.Configure<JwtSettings>(
-            configuration.GetSection(JwtSettings.SectionName));
-        services.AddSingleton<JwtTokenGenerator>();
-
         // Repositories & Services
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IAuthService, AuthService>();
@@ -47,9 +42,35 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IPayOSPaymentService, PayOSPaymentService>();
         services.AddTransient<EmailSender>();
 
-        // JWT Authentication
-        var jwtSettings = configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>();
-        var secretKey = jwtSettings?.SecretKey ?? "DefaultFallbackSecretKey_PleaseConfigureInAppSettings";
+        // JWT Configuration & Authentication
+        var jwtSettings = configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>() ?? new JwtSettings();
+        var secretKey = jwtSettings.SecretKey;
+        if (string.IsNullOrWhiteSpace(secretKey))
+        {
+            var env = configuration["ASPNETCORE_ENVIRONMENT"] ?? "Production";
+            if (string.Equals(env, "Development", StringComparison.OrdinalIgnoreCase))
+            {
+                secretKey = "DevelopmentOnlyFallbackSecretKey_MustConfigureRealKeyInAppSettings!";
+                jwtSettings.SecretKey = secretKey;
+            }
+            else
+            {
+                throw new InvalidOperationException("JwtSettings:SecretKey is required for production security. Please configure it in your settings or environment variables.");
+            }
+        }
+        else if (Encoding.UTF8.GetByteCount(secretKey) < 32)
+        {
+            throw new InvalidOperationException("JwtSettings:SecretKey must be at least 32 bytes (256 bits) long for HMAC-SHA256.");
+        }
+
+        services.Configure<JwtSettings>(options =>
+        {
+            options.SecretKey = secretKey;
+            options.Issuer = jwtSettings.Issuer;
+            options.Audience = jwtSettings.Audience;
+            options.ExpiryInDays = jwtSettings.ExpiryInDays;
+        });
+        services.AddSingleton<JwtTokenGenerator>();
 
         services.AddAuthentication(options =>
         {
@@ -64,8 +85,8 @@ public static class ServiceCollectionExtensions
                 ValidateAudience = true,
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
-                ValidIssuer = jwtSettings?.Issuer,
-                ValidAudience = jwtSettings?.Audience,
+                ValidIssuer = jwtSettings.Issuer,
+                ValidAudience = jwtSettings.Audience,
                 IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
                 ClockSkew = TimeSpan.Zero
             };
