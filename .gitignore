@@ -14,6 +14,9 @@
 
 ## Antigravity / Gemini local configs with credentials (keep templates if any)
 .codex
+.gemini
+.agents
+
 
 .DS_Store
 Thumbs.db
@@ -34,3 +37,7 @@ TestResults/
 *.tmp
 *.bak
 *.cache
+
+## Documentation
+[Dd]ocumentation/
+

@@ -91,4 +91,83 @@ public class UserRepository : IUserRepository
     {
         await _context.Users.DeleteOneAsync(u => u.Id == id);
     }
+
+    public async Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0)
+    {
+        var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
+        var update = Builders<User>.Update
+            .AddToSet(u => u.OwnedItemKeys, itemKey)
+            .Inc(u => u.TotalSpent, spentAmount)
+            .Inc(u => u.OrderCount, 1);
+
+        var result = await _context.Users.UpdateOneAsync(filter, update);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<bool> HasItemAsync(string userId, string itemKey)
+    {
+        var filter = Builders<User>.Filter.And(
+            Builders<User>.Filter.Eq(u => u.Id, userId),
+            Builders<User>.Filter.AnyEq(u => u.OwnedItemKeys, itemKey)
+        );
+
+        return await _context.Users.Find(filter).AnyAsync();
+    }
+
+    public async Task<(List<User> Items, long TotalCount)> GetUsersAsync(int page, int limit, string? search = null, string? status = null)
+    {
+        var filterBuilder = Builders<User>.Filter;
+        var filters = new List<FilterDefinition<User>>();
+
+        if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            filters.Add(filterBuilder.Eq(u => u.Status, status.Trim().ToUpperInvariant()));
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var cleanSearch = search.Trim();
+            var regex = new BsonRegularExpression(Regex.Escape(cleanSearch), "i");
+            var searchFilter = filterBuilder.Or(
+                filterBuilder.Regex(u => u.Username, regex),
+                filterBuilder.Regex(u => u.Email, regex),
+                filterBuilder.Regex(u => u.DisplayName, regex)
+            );
+            filters.Add(searchFilter);
+        }
+
+        var filter = filters.Count > 0 ? filterBuilder.And(filters) : filterBuilder.Empty;
+
+        var totalCount = await _context.Users.CountDocumentsAsync(filter);
+        var skip = Math.Max(0, (page - 1) * limit);
+
+        var items = await _context.Users
+            .Find(filter)
+            .SortByDescending(u => u.CreatedAt)
+            .Skip(skip)
+            .Limit(limit)
+            .ToListAsync();
+
+        return (items, totalCount);
+    }
+
+    public async Task<long> GetTotalUsersCountAsync()
+    {
+        return await _context.Users.CountDocumentsAsync(_ => true);
+    }
+
+    public async Task<long> GetPayingUsersCountAsync()
+    {
+        var filter = Builders<User>.Filter.Gt(u => u.TotalSpent, 0);
+        return await _context.Users.CountDocumentsAsync(filter);
+    }
+
+    public async Task<List<User>> GetRecentUsersAsync(int limit)
+    {
+        return await _context.Users
+            .Find(_ => true)
+            .SortByDescending(u => u.CreatedAt)
+            .Limit(limit)
+            .ToListAsync();
+    }
 }

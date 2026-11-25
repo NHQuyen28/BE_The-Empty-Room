@@ -37,8 +37,10 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
-        services.AddScoped<IPaidItemRepository, PaidItemRepository>();
-        services.AddScoped<IUserPaidItemRepository, UserPaidItemRepository>();
+        services.AddScoped<ISkinRepository, SkinRepository>();
+        services.AddScoped<INewsRepository, NewsRepository>();
+        services.AddScoped<IAdminDashboardService, AdminDashboardService>();
+        services.AddScoped<IFileStorageService, FileStorageService>();
         services.AddScoped<IPayOSPaymentService, PayOSPaymentService>();
         services.AddTransient<EmailSender>();
 

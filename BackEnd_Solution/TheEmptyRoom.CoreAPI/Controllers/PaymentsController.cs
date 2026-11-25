@@ -93,6 +93,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpGet("{orderCode:long}/status")]
+    [HttpGet("/api/payment/order/{orderCode:long}")]
     [Authorize]
     public async Task<IActionResult> GetStatus(long orderCode)
     {
@@ -102,7 +103,8 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            var payment = await _paymentService.GetStatusAsync(userId, orderCode);
+            var isAdmin = User.IsInRole("admin");
+            var payment = await _paymentService.GetStatusAsync(userId, orderCode, isAdmin);
             if (payment is null)
                 return NotFound(ApiResponse<object>.Fail("Payment not found."));
 
@@ -111,6 +113,7 @@ public class PaymentsController : ControllerBase
                 OrderCode = payment.OrderCode,
                 Amount = payment.Amount,
                 CheckoutUrl = payment.CheckoutUrl,
+                QrCode = payment.QrCode,
                 Status = payment.Status,
                 PaidAt = payment.PaidAt
             }, "Payment status retrieved."));
@@ -124,6 +127,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpPost("checkout")]
+    [HttpPost("/api/payment/payos/create-link")]
     [Authorize]
     public async Task<IActionResult> CreateCheckout([FromBody] CreateCheckoutRequest request)
     {
@@ -143,7 +147,8 @@ public class PaymentsController : ControllerBase
                 OrderCode = payment.OrderCode,
                 Amount = payment.Amount,
                 CheckoutUrl = payment.CheckoutUrl ?? string.Empty,
-                Status = "Pending"
+                QrCode = payment.QrCode,
+                Status = "pending"
             }, "PayOS checkout created."));
         }
         catch (KeyNotFoundException ex)

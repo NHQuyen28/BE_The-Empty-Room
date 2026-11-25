@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="TheEmptyRoom.CoreAPI/TheEmptyRoom.CoreAPI.csproj" />
   <Project Path="TheEmptyRoom.Infrastructure/TheEmptyRoom.Infrastructure.csproj" />
+  <Project Path="TheEmptyRoom.Tests/TheEmptyRoom.Tests.csproj" />
 </Solution>

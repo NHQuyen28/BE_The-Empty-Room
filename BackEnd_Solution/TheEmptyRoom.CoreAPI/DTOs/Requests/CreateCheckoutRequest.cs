@@ -6,4 +6,6 @@ public class CreateCheckoutRequest
 {
     [Required]
     public string ItemKey { get; set; } = string.Empty;
+
+    public decimal? Amount { get; set; }
 }

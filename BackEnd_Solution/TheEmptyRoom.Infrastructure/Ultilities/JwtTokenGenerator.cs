@@ -26,6 +26,7 @@ public class JwtTokenGenerator
             new(ClaimTypes.NameIdentifier, user.Id ?? string.Empty),
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Email, user.Email),
+            new(ClaimTypes.Role, string.IsNullOrWhiteSpace(user.Role) ? "user" : user.Role),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 

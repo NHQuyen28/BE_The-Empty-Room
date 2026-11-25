@@ -16,8 +16,7 @@ public class PayOSPaymentService : IPayOSPaymentService
     private readonly PayOSClient _client;
     private readonly PayOSSettings _settings;
     private readonly IPaymentRepository _paymentRepository;
-    private readonly IPaidItemRepository _paidItemRepository;
-    private readonly IUserPaidItemRepository _userPaidItemRepository;
+    private readonly ISkinRepository _skinRepository;
     private readonly IUserRepository _userRepository;
     private readonly ILogger<PayOSPaymentService> _logger;
 
@@ -25,29 +24,30 @@ public class PayOSPaymentService : IPayOSPaymentService
         PayOSClient client,
         IOptions<PayOSSettings> settings,
         IPaymentRepository paymentRepository,
-        IPaidItemRepository paidItemRepository,
-        IUserPaidItemRepository userPaidItemRepository,
+        ISkinRepository skinRepository,
         IUserRepository userRepository,
         ILogger<PayOSPaymentService> logger)
     {
         _client = client;
         _settings = settings.Value;
         _paymentRepository = paymentRepository;
-        _paidItemRepository = paidItemRepository;
-        _userPaidItemRepository = userPaidItemRepository;
+        _skinRepository = skinRepository;
         _userRepository = userRepository;
         _logger = logger;
     }
 
     public bool IsConfigured => _settings.IsConfigured;
 
-    public async Task<PaymentStatusResult?> GetStatusAsync(string userId, long orderCode)
+    public async Task<PaymentStatusResult?> GetStatusAsync(string userId, long orderCode, bool isAdmin = false)
     {
-        var payment = await _paymentRepository.GetByOrderCodeForUserAsync(orderCode, userId);
+        var payment = isAdmin
+            ? await _paymentRepository.GetByOrderCodeAsync(orderCode)
+            : await _paymentRepository.GetByOrderCodeForUserAsync(orderCode, userId);
+
         if (payment is null)
             return null;
 
-        if (payment.Status == PaymentStatus.Pending && IsConfigured)
+        if (PaymentStatus.IsPending(payment.Status) && IsConfigured)
         {
             try
             {
@@ -58,12 +58,13 @@ public class PayOSPaymentService : IPayOSPaymentService
                     if (string.Equals(statusStr, "PAID", StringComparison.OrdinalIgnoreCase))
                     {
                         var marked = await _paymentRepository.MarkPaidAsync(orderCode, null);
-                        if (marked || payment.Status == PaymentStatus.Paid)
+                        if (marked)
                         {
-                            await _userPaidItemRepository.GrantAsync(payment.UserId, payment.PaidItemId, orderCode);
-                            payment.Status = PaymentStatus.Paid;
-                            payment.PaidAt = DateTime.UtcNow;
+                            await _userRepository.AddOwnedItemKeyAsync(payment.UserId, payment.ItemKey, payment.Amount);
+                            await _skinRepository.IncrementSalesAsync(payment.ItemKey, payment.Amount);
                         }
+                        payment.Status = PaymentStatus.Paid;
+                        payment.PaidAt = DateTime.UtcNow;
                     }
                     else if (string.Equals(statusStr, "CANCELLED", StringComparison.OrdinalIgnoreCase))
                     {
@@ -83,6 +84,7 @@ public class PayOSPaymentService : IPayOSPaymentService
             OrderCode = payment.OrderCode,
             Amount = payment.Amount,
             CheckoutUrl = payment.CheckoutUrl,
+            QrCode = payment.QrCode,
             Status = payment.Status,
             PaidAt = payment.PaidAt
         };
@@ -93,29 +95,34 @@ public class PayOSPaymentService : IPayOSPaymentService
         if (!IsConfigured)
             throw new InvalidOperationException("PayOS is not configured.");
 
-        if (await _userRepository.GetByIdAsync(userId) is null)
+        var user = await _userRepository.GetByIdAsync(userId);
+        if (user is null)
             throw new KeyNotFoundException("User not found.");
 
-        var item = await _paidItemRepository.GetActiveByKeyAsync(itemKey);
-        if (item is null)
-            throw new InvalidOperationException("Premium item is not configured.");
+        var skin = await _skinRepository.GetByKeyAsync(itemKey);
+        if (skin is null || skin.Status != "active")
+            throw new InvalidOperationException($"Skin '{itemKey}' is not available for purchase.");
 
-        if (await _userPaidItemRepository.ExistsAsync(userId, item.Id!))
-            throw new InvalidOperationException("Premium item has already been purchased.");
+        if (user.OwnedItemKeys != null && user.OwnedItemKeys.Contains(itemKey))
+            throw new InvalidOperationException($"Skin '{skin.Name}' has already been purchased.");
 
         var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 999);
         while (await _paymentRepository.GetByOrderCodeAsync(orderCode) is not null)
             orderCode++;
 
         var description = $"{_settings.DescriptionPrefix}{RandomNumberGenerator.GetInt32(100000, 1000000)}";
-        var billedAmount = (int)Math.Round(item.Price, MidpointRounding.AwayFromZero);
-        
+        var billedAmount = (int)Math.Round(skin.Price, MidpointRounding.AwayFromZero);
+
         var payment = new Payment
         {
             UserId = userId,
-            PaidItemId = item.Id!,
+            Username = user.Username,
+            UserEmail = user.Email,
+            ItemKey = skin.ItemKey,
+            ItemName = skin.Name,
             OrderCode = orderCode,
             Amount = billedAmount,
+            PaymentGateway = "PayOS",
             Description = description,
             CheckoutUrl = string.Empty,
             Status = PaymentStatus.Pending,
@@ -144,7 +151,7 @@ public class PayOSPaymentService : IPayOSPaymentService
             throw;
         }
 
-        await _paymentRepository.UpdateCheckoutDetailsAsync(orderCode, response.CheckoutUrl ?? string.Empty, response.PaymentLinkId);
+        await _paymentRepository.UpdateCheckoutDetailsAsync(orderCode, response.CheckoutUrl ?? string.Empty, response.PaymentLinkId, response.QrCode);
 
         return response;
     }
@@ -162,10 +169,19 @@ public class PayOSPaymentService : IPayOSPaymentService
             return false;
         }
 
+        // Nhận diện webhook test xác thực kết nối từ PayOS Dashboard (OrderCode mặc định luôn là 123)
+        if (data.OrderCode == 123 ||
+            data.Description?.Contains("thử nghiệm", StringComparison.OrdinalIgnoreCase) == true ||
+            data.Description?.Contains("test", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            _logger.LogInformation("Recognized PayOS confirmation test webhook for order {OrderCode}. Returning OK for PayOS Dashboard.", data.OrderCode);
+            return true;
+        }
+
         if (!webhook.Success || !string.Equals(data.Code, "00", StringComparison.Ordinal))
         {
             var paymentForCancel = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
-            if (paymentForCancel != null && paymentForCancel.Status == PaymentStatus.Pending)
+            if (paymentForCancel != null && PaymentStatus.IsPending(paymentForCancel.Status))
             {
                 await _paymentRepository.UpdateStatusAsync(data.OrderCode, PaymentStatus.Cancelled);
             }
@@ -173,34 +189,39 @@ public class PayOSPaymentService : IPayOSPaymentService
         }
 
         var payment = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
-        if (payment is null || payment.Amount != data.Amount)
-            return false;
-
-        if (payment.Status == PaymentStatus.Paid)
+        if (payment is null)
         {
-            return await _userPaidItemRepository.GrantAsync(
-                payment.UserId,
-                payment.PaidItemId,
-                data.OrderCode);
+            _logger.LogWarning("Webhook received for non-existent order {OrderCode}.", data.OrderCode);
+            return false;
+        }
+
+        if (payment.Amount != data.Amount)
+        {
+            _logger.LogWarning("Webhook amount {WebhookAmount} does not match order amount {OrderAmount} for order {OrderCode}.", data.Amount, payment.Amount, data.OrderCode);
+            return false;
+        }
+
+        if (PaymentStatus.IsSuccess(payment.Status))
+        {
+            _logger.LogInformation("Order {OrderCode} is already marked as success. Skipping redundant processing.", data.OrderCode);
+            return true;
         }
 
         var markedPaid = await _paymentRepository.MarkPaidAsync(data.OrderCode, data.Reference);
-        if (!markedPaid)
+        if (markedPaid)
         {
-            var reloaded = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
-            if (reloaded?.Status == PaymentStatus.Paid)
-            {
-                return await _userPaidItemRepository.GrantAsync(
-                    reloaded.UserId,
-                    reloaded.PaidItemId,
-                    data.OrderCode);
-            }
-            return false;
+            await _userRepository.AddOwnedItemKeyAsync(payment.UserId, payment.ItemKey, payment.Amount);
+            await _skinRepository.IncrementSalesAsync(payment.ItemKey, payment.Amount);
+            _logger.LogInformation("Order {OrderCode} successfully marked as paid. Skin {ItemKey} granted to user {UserId}.", data.OrderCode, payment.ItemKey, payment.UserId);
+            return true;
         }
 
-        return await _userPaidItemRepository.GrantAsync(
-            payment.UserId,
-            payment.PaidItemId,
-            data.OrderCode);
+        var reloaded = await _paymentRepository.GetByOrderCodeAsync(data.OrderCode);
+        if (reloaded != null && PaymentStatus.IsSuccess(reloaded.Status))
+        {
+            return true;
+        }
+
+        return false;
     }
 }

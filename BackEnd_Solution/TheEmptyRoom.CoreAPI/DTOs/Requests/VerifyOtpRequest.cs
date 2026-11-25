@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
 
@@ -10,4 +10,9 @@ public class VerifyOtpRequest
 
     [Required]
     public string OTPCode { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Purpose of verification: "register" (default) or "reset_password"
+    /// </summary>
+    public string? Purpose { get; set; } = "register";
 }

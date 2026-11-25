@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
+using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
 
@@ -13,16 +14,19 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class UsersController : ControllerBase
 {
     private readonly IUserRepository _userRepository;
+    private readonly IAuthService _authService;
 
-    public UsersController(IUserRepository userRepository)
+    public UsersController(IUserRepository userRepository, IAuthService authService)
     {
         _userRepository = userRepository;
+        _authService = authService;
     }
 
     /// <summary>
     /// Get current logged-in user profile.
     /// </summary>
     [HttpGet("me")]
+    [HttpGet("/api/user/profile")]
     [ProducesResponseType(typeof(ApiResponse<UserResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
@@ -44,11 +48,109 @@ public class UsersController : ControllerBase
         {
             Id = user.Id ?? string.Empty,
             Username = user.Username,
+            DisplayName = user.DisplayName ?? user.Username,
             Email = user.Email,
-            CreatedAt = user.CreatedAt
+            Bio = user.Bio,
+            Role = user.Role,
+            Status = user.Status,
+            OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
+            TotalSpent = user.TotalSpent,
+            OrderCount = user.OrderCount,
+            CreatedAt = user.CreatedAt,
+            LastLogin = user.LastLogin,
+            BanInfo = user.BanInfo
         };
 
         return Ok(ApiResponse<UserResponse>.Ok(response, "Current user profile retrieved successfully."));
+    }
+
+    /// <summary>
+    /// Update current user's profile (displayName, bio).
+    /// </summary>
+    [HttpPut("profile")]
+    [HttpPut("/api/user/profile")]
+    [ProducesResponseType(typeof(ApiResponse<UserResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> UpdateProfile([FromBody] UpdateProfileRequest request)
+    {
+        if (!ModelState.IsValid)
+        {
+            var validationErrors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .ToList();
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+        }
+
+        var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId))
+        {
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+        }
+
+        try
+        {
+            var updatedUser = await _authService.UpdateProfileAsync(currentUserId, request.DisplayName, request.Bio);
+            var response = new UserResponse
+            {
+                Id = updatedUser.Id ?? string.Empty,
+                Username = updatedUser.Username,
+                DisplayName = updatedUser.DisplayName ?? updatedUser.Username,
+                Email = updatedUser.Email,
+                Bio = updatedUser.Bio,
+                Role = updatedUser.Role,
+                Status = updatedUser.Status,
+                OwnedItemKeys = updatedUser.OwnedItemKeys ?? new List<string>(),
+                TotalSpent = updatedUser.TotalSpent,
+                OrderCount = updatedUser.OrderCount,
+                CreatedAt = updatedUser.CreatedAt,
+                LastLogin = updatedUser.LastLogin,
+                BanInfo = updatedUser.BanInfo
+            };
+
+            return Ok(ApiResponse<UserResponse>.Ok(response, "Profile updated successfully."));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// Change password for currently logged-in user.
+    /// </summary>
+    [HttpPut("change-password")]
+    [HttpPut("/api/user/change-password")]
+    [ProducesResponseType(typeof(ApiResponse<string>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequest request)
+    {
+        if (!ModelState.IsValid)
+        {
+            var validationErrors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .ToList();
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+        }
+
+        var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId))
+        {
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+        }
+
+        try
+        {
+            await _authService.ChangePasswordAsync(currentUserId, request.CurrentPassword, request.NewPassword);
+            return Ok(ApiResponse<string?>.Ok(null, "Password changed successfully."));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
     }
 
     /// <summary>
@@ -69,8 +171,12 @@ public class UsersController : ControllerBase
         {
             Id = u.Id ?? string.Empty,
             Username = u.Username,
+            DisplayName = u.DisplayName ?? u.Username,
             Email = u.Id == currentUserId ? u.Email : string.Empty,
-            CreatedAt = u.CreatedAt
+            Role = u.Role,
+            Status = u.Status,
+            CreatedAt = u.CreatedAt,
+            LastLogin = u.LastLogin
         }).ToList();
 
         return Ok(ApiResponse<List<UserResponse>>.Ok(response, "Users retrieved successfully."));
@@ -101,8 +207,16 @@ public class UsersController : ControllerBase
         {
             Id = user.Id ?? string.Empty,
             Username = user.Username,
+            DisplayName = user.DisplayName ?? user.Username,
             Email = user.Id == currentUserId ? user.Email : string.Empty,
-            CreatedAt = user.CreatedAt
+            Role = user.Role,
+            Status = user.Status,
+            OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
+            TotalSpent = user.TotalSpent,
+            OrderCount = user.OrderCount,
+            CreatedAt = user.CreatedAt,
+            LastLogin = user.LastLogin,
+            BanInfo = user.BanInfo
         };
 
         return Ok(ApiResponse<UserResponse>.Ok(response, "User retrieved successfully."));

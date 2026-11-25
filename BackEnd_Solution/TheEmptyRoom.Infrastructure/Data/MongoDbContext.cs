@@ -26,11 +26,11 @@ public class MongoDbContext
     public IMongoCollection<Models.Payment> Payments =>
         _database.GetCollection<Models.Payment>(_settings.PaymentsCollectionName);
 
-    public IMongoCollection<PaidItem> PaidItems =>
-        _database.GetCollection<PaidItem>(_settings.PaidItemsCollectionName);
+    public IMongoCollection<Skin> Skins =>
+        _database.GetCollection<Skin>(_settings.SkinsCollectionName);
 
-    public IMongoCollection<UserPaidItem> UserPaidItems =>
-        _database.GetCollection<UserPaidItem>(_settings.UserPaidItemsCollectionName);
+    public IMongoCollection<NewsPost> NewsPosts =>
+        _database.GetCollection<NewsPost>(_settings.NewsPostsCollectionName);
 
     public IMongoDatabase Database => _database;
 
@@ -38,8 +38,6 @@ public class MongoDbContext
     {
         try
         {
-            var usersCollection = Users;
-
             var usernameIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Username);
             var usernameIndexOptions = new CreateIndexOptions { Unique = true, Name = "ux_users_username" };
             var usernameIndexModel = new CreateIndexModel<User>(usernameIndexKeys, usernameIndexOptions);
@@ -48,28 +46,60 @@ public class MongoDbContext
             var emailIndexOptions = new CreateIndexOptions { Unique = true, Name = "ux_users_email" };
             var emailIndexModel = new CreateIndexModel<User>(emailIndexKeys, emailIndexOptions);
 
-            usersCollection.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel });
+            var statusIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Status);
+            var statusIndexModel = new CreateIndexModel<User>(statusIndexKeys, new CreateIndexOptions { Name = "ix_users_status" });
 
+            var resetTokenIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.ResetToken);
+            var resetTokenIndexModel = new CreateIndexModel<User>(resetTokenIndexKeys, new CreateIndexOptions { Name = "ix_users_reset_token", Sparse = true });
+
+            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, resetTokenIndexModel });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Users index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
             var paymentOrderCodeIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.OrderCode);
             Payments.Indexes.CreateOne(new CreateIndexModel<Models.Payment>(
                 paymentOrderCodeIndex,
                 new CreateIndexOptions { Unique = true, Name = "ux_payments_order_code" }));
-
-            var paidItemKeyIndex = Builders<PaidItem>.IndexKeys.Ascending(item => item.ItemKey);
-            PaidItems.Indexes.CreateOne(new CreateIndexModel<PaidItem>(
-                paidItemKeyIndex,
-                new CreateIndexOptions { Unique = true, Name = "ux_paid_items_key" }));
-
-            var ownershipIndex = Builders<UserPaidItem>.IndexKeys
-                .Ascending(item => item.UserId)
-                .Ascending(item => item.PaidItemId);
-            UserPaidItems.Indexes.CreateOne(new CreateIndexModel<UserPaidItem>(
-                ownershipIndex,
-                new CreateIndexOptions { Unique = true, Name = "ux_user_paid_items_owner_item" }));
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Index creation skipped or encountered an issue during MongoDB startup.");
+            _logger.LogWarning(ex, "Payments index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var skinItemKeyIndex = Builders<Skin>.IndexKeys.Ascending(s => s.ItemKey);
+            Skins.Indexes.CreateOne(new CreateIndexModel<Skin>(
+                skinItemKeyIndex,
+                new CreateIndexOptions { Unique = true, Name = "ux_skins_item_key" }));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Skins index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var newsStatusIndexKeys = Builders<NewsPost>.IndexKeys
+                .Ascending(n => n.Status)
+                .Descending(n => n.Pinned)
+                .Descending(n => n.CreatedAt);
+            var newsCategoryIndexKeys = Builders<NewsPost>.IndexKeys.Ascending(n => n.Category);
+
+            NewsPosts.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<NewsPost>(newsStatusIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_status_pinned_createdat" }),
+                new CreateIndexModel<NewsPost>(newsCategoryIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_category" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "NewsPosts index creation skipped or encountered an issue.");
         }
     }
 }

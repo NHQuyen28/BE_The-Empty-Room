@@ -7,6 +7,7 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 
 [ApiController]
 [AllowAnonymous]
+[Route("api/payment/payos/webhook")]
 [Route("api/webhooks/payos")]
 public class PayOSWebhookController : ControllerBase
 {
@@ -24,13 +25,20 @@ public class PayOSWebhookController : ControllerBase
     {
         try
         {
-            await _paymentService.ProcessWebhookAsync(webhook);
+            var success = await _paymentService.ProcessWebhookAsync(webhook);
+            if (!success)
+            {
+                _logger.LogWarning("PayOS webhook verification or processing failed for order {OrderCode}.", webhook?.Data?.OrderCode);
+                return BadRequest(new { success = false, message = "Webhook verification failed or order invalid." });
+            }
+
+            return Ok(new { success = true, message = "Webhook processed successfully." });
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "PayOS webhook processing failed.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new { success = false, message = "An unexpected error occurred while processing webhook." });
         }
-
-        return Ok();
     }
 }

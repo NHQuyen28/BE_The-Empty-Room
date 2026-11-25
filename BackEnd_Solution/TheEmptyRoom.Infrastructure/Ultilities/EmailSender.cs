@@ -13,7 +13,7 @@ public class EmailSender
         _configuration = configuration;
     }
 
-    public async Task SendEmailAsync(string toEmail, string subject, string body)
+    public virtual async Task SendEmailAsync(string toEmail, string subject, string body)
     {
         var smtpServer = _configuration["EmailSettings:SmtpServer"];
         if (!int.TryParse(_configuration["EmailSettings:SmtpPort"], out var smtpPort))

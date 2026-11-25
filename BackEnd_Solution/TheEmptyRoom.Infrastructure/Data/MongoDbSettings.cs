@@ -8,6 +8,6 @@ public class MongoDbSettings
     public string DatabaseName { get; set; } = string.Empty;
     public string UsersCollectionName { get; set; } = "Users";
     public string PaymentsCollectionName { get; set; } = "Payments";
-    public string PaidItemsCollectionName { get; set; } = "PaidItems";
-    public string UserPaidItemsCollectionName { get; set; } = "UserPaidItems";
+    public string SkinsCollectionName { get; set; } = "Skins";
+    public string NewsPostsCollectionName { get; set; } = "NewsPosts";
 }

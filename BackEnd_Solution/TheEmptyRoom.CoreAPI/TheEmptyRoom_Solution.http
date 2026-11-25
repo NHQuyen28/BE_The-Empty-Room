@@ -1,67 +1,388 @@
-@TheEmptyRoom_Solution_HostAddress = http://localhost:5000
+@TheEmptyRoom_Solution_HostAddress = https://localhost:5001
+# Hoặc đổi thành: @TheEmptyRoom_Solution_HostAddress = http://localhost:5000 (nếu chạy profile http)
 
-### 1. Get All Users (Public - No Token Required)
-GET {{TheEmptyRoom_Solution_HostAddress}}/api/Users
+### 1. Register a new account (Tạo tài khoản PENDING, gửi OTP 6 số)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+Content-Type: application/json
+
+{
+  "username": "survivor_alex",
+  "email": "alex.investigator@gmail.com",
+  "password": "Password123!"
+}
+
+### 2. Verify OTP for Registration (Xác thực đăng ký -> trả luôn JWT Token + User profile)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/verify-otp
+Content-Type: application/json
+
+{
+  "email": "alex.investigator@gmail.com",
+  "otpCode": "123456",
+  "purpose": "register"
+}
+
+### 3. Login with Username/Email
+# @name loginRequest
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+Content-Type: application/json
+
+{
+  "usernameOrEmail": "survivor_alex",
+  "password": "Password123!"
+}
+
+### Lưu Token từ response login
+@authToken = {{loginRequest.response.body.data.token}}
+
+### 4. Get Current User Profile
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/user/profile
+Authorization: Bearer {{authToken}}
 Accept: application/json
 
-### 2. Register a new user
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+### 5. Update Profile (DisplayName & Bio)
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/user/profile
+Authorization: Bearer {{authToken}}
 Content-Type: application/json
 
 {
-  "username": "gamer_one",
-  "email": "gamer_one@gmail.com",
-  "password": "Password123!"
+  "displayName": "Alex Investigator - Level 0",
+  "bio": "Khảo sát viên chuyên trách khu vực Level 0 - Anomaly Zone."
 }
 
-### 3. Register with duplicate username (Fails 400 Bad Request)
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+### 6. Change Password (Khi đang đăng nhập)
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/user/change-password
+Authorization: Bearer {{authToken}}
 Content-Type: application/json
 
 {
-  "username": "gamer_one",
-  "email": "gamer_two@gmail.com",
-  "password": "Password123!"
+  "currentPassword": "Password123!",
+  "newPassword": "NewPassword123!"
 }
 
-### 4. Register with duplicate email (Fails 400 Bad Request)
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/register
+### 7. Forgot Password (Yêu cầu gửi OTP quên mật khẩu)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/forgot-password
 Content-Type: application/json
 
 {
-  "username": "gamer_two",
-  "email": "gamer_one@gmail.com",
-  "password": "Password123!"
+  "email": "alex.investigator@gmail.com"
 }
 
-### 5. Login with Username
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+### 8. Verify OTP for Reset Password (Trả về ResetToken 10 phút)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/verify-otp
 Content-Type: application/json
 
 {
-  "usernameOrEmail": "gamer_one",
-  "password": "Password123!"
+  "email": "alex.investigator@gmail.com",
+  "otpCode": "654321",
+  "purpose": "reset_password"
 }
 
-### 6. Login with Email
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+### 9. Reset Password with ResetToken
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/reset-password
 Content-Type: application/json
 
 {
-  "usernameOrEmail": "gamer_one@gmail.com",
-  "password": "Password123!"
+  "email": "alex.investigator@gmail.com",
+  "resetToken": "YOUR_RESET_TOKEN_HERE",
+  "newPassword": "BrandNewPassword123!"
 }
 
-### 7. Login with Wrong Password (Fails 401 Unauthorized)
-POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/login
+### 10. Resend Verification OTP
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/resend-verification-otp
 Content-Type: application/json
 
 {
-  "usernameOrEmail": "gamer_one",
-  "password": "WrongPassword!"
+  "email": "alex.investigator@gmail.com"
 }
 
-### 8. Get User by ID (Public)
-@userId = 6a85d4f45926e7c5f1e734d1
-GET {{TheEmptyRoom_Solution_HostAddress}}/api/Users/{{userId}}
+### 11. Resend Forgot Password OTP
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/auth/resend-forgot-password-otp
+Content-Type: application/json
+
+{
+  "email": "alex.investigator@gmail.com"
+}
+
+###############################################################################
+### PHÂN HỆ 2: CỬA HÀNG SKIN & TÍCH HỢP PAYOS
+###############################################################################
+
+### 12. Lấy danh sách Skins mở bán (Có thể kèm Authorization để biết skin đã sở hữu hay chưa)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/store/skins
+Authorization: Bearer {{authToken}}
 Accept: application/json
+
+### 13. Lọc danh sách Skins theo rarity (legendary, epic, rare, standard, anomalous)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/store/skins?rarity=legendary
+Authorization: Bearer {{authToken}}
+Accept: application/json
+
+### 14. Xem chi tiết 1 Skin theo ItemKey
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/store/skins/SKIN_PRIME_GOLD
+Authorization: Bearer {{authToken}}
+Accept: application/json
+
+### 15. Tạo link thanh toán PayOS (VietQR) cho Skin
+# @name createCheckout
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/payment/payos/create-link
+Authorization: Bearer {{authToken}}
+Content-Type: application/json
+
+{
+  "itemKey": "SKIN_PRIME_GOLD"
+}
+
+### Lưu orderCode từ kết quả tạo checkout
+@orderCode = {{createCheckout.response.body.data.orderCode}}
+
+### 16. Polling kiểm tra trạng thái đơn hàng theo orderCode
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/payment/order/{{orderCode}}
+Authorization: Bearer {{authToken}}
+Accept: application/json
+
+### 17. Giả lập PayOS Webhook gọi về hệ thống (POST /api/payment/payos/webhook)
+# Lưu ý: Cần chữ ký signature hợp lệ được ký bởi CHECKSUM_KEY của PayOS.
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/payment/payos/webhook
+Content-Type: application/json
+
+{
+  "code": "00",
+  "desc": "success",
+  "success": true,
+  "data": {
+    "orderCode": 12345678,
+    "amount": 50000,
+    "description": "TER_123456",
+    "accountNumber": "0123456789",
+    "reference": "FT240001",
+    "transactionDateTime": "2026-11-25 22:30:00",
+    "currency": "VND",
+    "paymentLinkId": "paylink_demo",
+    "code": "00",
+    "desc": "Thanh toan thanh cong"
+  },
+  "signature": "REPLACE_WITH_VALID_HMAC_SHA256_SIGNATURE"
+}
+
+###############################################################################
+# PHÂN HỆ 3: CMS BẢN TIN CÔNG KHAI & QUẢN TRỊ TIN TỨC (NEWS CMS)
+###############################################################################
+
+### 18. [Admin] Tạo bài viết mới (CMS Editor)
+# @name createNews
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "title": "BẢN CẬP NHẬT GIAO THỨC LEVEL 0 // PATCH 1.3",
+  "subtitle": "Gia cố tường ngăn thực tại và cấp phát trang phục chuyên dụng",
+  "category": "patch",
+  "author": "Đội Phản Ứng Nhanh O5",
+  "authorRole": "Hội đồng Giám sát",
+  "readTime": "3 PHÚT ĐỌC",
+  "summary": "Tăng cường độ ổn định kết nối đến máy chủ không gian dị thường.",
+  "bodyText": "## 1. TỔNG QUAN\nCác khảo sát viên ghi nhận hiện tượng nhiễu sóng...\n\n![Minh họa](/uploads/news/anomaly_level0.png)\n\n> [CẢNH BÁO: KHÔNG DI CHUYỂN MỘT MÌNH]",
+  "imageUrl": "/uploads/news/patch_1_3_banner.png",
+  "status": "published",
+  "pinned": true
+}
+
+### Lưu newsId từ bài viết vừa tạo
+@newsId = {{createNews.response.body.data.id}}
+
+### 19. [Public] Lấy danh sách tin tức công khai đã xuất bản (status = published)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/news
+Accept: application/json
+
+### 20. [Public] Lấy danh sách tin tức lọc theo thể loại (category = patch)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/news?category=patch
+Accept: application/json
+
+### 21. [Public] Xem chi tiết bài viết (Tự động tăng viewsCount += 1)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/news/{{newsId}}
+Accept: application/json
+
+### 22. [Admin] Lấy toàn bộ danh sách bài viết quản trị (kể cả bản nháp draft)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 23. [Admin] Ghim / Bỏ ghim bài viết
+PATCH {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news/{{newsId}}/pin
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "pinned": false
+}
+
+### 24. [Admin] Đổi trạng thái bài viết (draft <-> published)
+PATCH {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news/{{newsId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "draft"
+}
+
+### 25. [Admin] Cập nhật nội dung bài viết
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news/{{newsId}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "title": "BẢN CẬP NHẬT GIAO THỨC LEVEL 0 // PATCH 1.3 (ĐÃ ĐIỀU CHỈNH)",
+  "subtitle": "Đã sửa đổi các thông số dị thường",
+  "category": "patch",
+  "summary": "Nội dung tóm tắt cập nhật.",
+  "bodyText": "## NỘI DUNG ĐÃ CẬP NHẬT\nThông số thực tại đã ổn định.",
+  "status": "published",
+  "pinned": true
+}
+
+### 26. [Admin] Xóa bài viết
+DELETE {{TheEmptyRoom_Solution_HostAddress}}/api/admin/news/{{newsId}}
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+
+
+### =========================================================================
+### PHÂN HỆ 4: QUẢN TRỊ HỆ THỐNG TOÀN DIỆN (ADMIN CONSOLE)
+### =========================================================================
+
+### 27. [Admin] Lấy 4 thẻ KPI Dashboard
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/dashboard/kpis
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 28. [Admin] Dữ liệu biểu đồ doanh thu & người dùng mới 7 ngày
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/dashboard/charts
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 29. [Admin] Nhật ký hoạt động gần đây (Recent Activities)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/dashboard/activities?limit=10
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 30. [Admin] Danh sách người dùng (Phân trang, tìm kiếm, lọc status)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/users?page=1&limit=10&status=ACTIVE&search=alex
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 31. [Admin] Chi tiết người dùng kèm lịch sử đơn hàng PayOS
+@targetUserId = 6a85ed0bfe74d50891c427be
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/users/{{targetUserId}}
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 32. [Admin] Cập nhật thông tin & phân quyền User
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/admin/users/{{targetUserId}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "displayName": "Alex - Level 0 Senior Specialist",
+  "bio": "Khảo sát viên kỳ cựu sau sự cố Anomaly",
+  "role": "user",
+  "status": "ACTIVE"
+}
+
+### 33. [Admin] Khóa tài khoản User (Ban Check với các mức thời hạn: 1d, 3d, 7d, 30d, permanent)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/admin/users/{{targetUserId}}/ban
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "reason": "Sử dụng công cụ can thiệp tọa độ trái phép trong không gian Level 0",
+  "duration": "7d",
+  "note": "Phát hiện qua hệ thống giám sát anomaly logs"
+}
+
+### 34. [Admin] Mở khóa tài khoản User (Unban)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/admin/users/{{targetUserId}}/unban
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 35. [Admin] Thống kê Cửa hàng Skin & Doanh thu
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/stats
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 36. [Admin] Danh sách đơn hàng PayOS (Phân trang, search, lọc status: pending/success/cancel)
+GET {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/orders?page=1&limit=10&status=success
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 37. [Admin] Hủy thủ công đơn hàng đang bị treo Pending
+@targetOrderId = 1787599021
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/orders/{{targetOrderId}}/cancel
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+"Admin hủy đơn hàng do quá hạn thanh toán"
+
+### 38. [Admin] Thêm mới Skin mở bán trong Cửa hàng
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/skins
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "itemKey": "SKIN_CYBER_RECON",
+  "name": "Trang Phục Trinh Sát Viễn Tưởng",
+  "category": "outfit",
+  "rarity": "epic",
+  "price": 149000,
+  "description": "Bộ trang phục trinh sát tích hợp cảm biến sóng thực tại.",
+  "lore": "Trang bị nghiên cứu bí mật tại Trạm quan sát số 4.",
+  "imageUrl": "/uploads/skins/skin_cyber_recon.png",
+  "imagePlaceholderText": "CYBER RECON SUIT",
+  "features": [
+    "Kháng nhiễu tần số dị thường",
+    "Phát quang dạ quang neon",
+    "Giao diện HUD tùy biến"
+  ],
+  "status": "active"
+}
+
+### 39. [Admin] Chỉnh sửa thông tin Skin
+@targetSkinId = 6a99281a7f0e34a1b8c29101
+PUT {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/skins/{{targetSkinId}}
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "name": "Trang Phục Trinh Sát Viễn Tưởng (Bản Nâng Cấp)",
+  "price": 129000,
+  "description": "Giá ưu đãi nhân dịp sự kiện phòng giam dị thường.",
+  "rarity": "legendary",
+  "status": "active"
+}
+
+### 40. [Admin] Bật/tắt trạng thái mở bán Skin (active <-> hidden)
+PATCH {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/skins/{{targetSkinId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "hidden"
+}
+
+### 41. [Admin] Xóa Skin
+DELETE {{TheEmptyRoom_Solution_HostAddress}}/api/admin/store/skins/{{targetSkinId}}
+Authorization: Bearer {{adminToken}}
+Accept: application/json
+
+### 42. [Admin] Tải lên hình ảnh Media (PNG, JPG, JPEG, WEBP <= 5MB)
+POST {{TheEmptyRoom_Solution_HostAddress}}/api/upload/image
+Authorization: Bearer {{adminToken}}
+Content-Type: multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW
+
+------WebKitFormBoundary7MA4YWxkTrZu0gW
+Content-Disposition: form-data; name="file"; filename="sample_skin.png"
+Content-Type: image/png
+
+< ./sample_skin.png
+------WebKitFormBoundary7MA4YWxkTrZu0gW--

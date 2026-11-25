@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
+using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
 
 namespace TheEmptyRoom.CoreAPI.Controllers;
@@ -60,6 +61,7 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
         if (!ModelState.IsValid)
@@ -75,16 +77,47 @@ public class AuthController : ControllerBase
         {
             var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password);
 
+            var userResponse = new UserResponse
+            {
+                Id = user.Id ?? string.Empty,
+                Username = user.Username,
+                DisplayName = user.DisplayName ?? user.Username,
+                Email = user.Email,
+                Bio = user.Bio,
+                Role = user.Role,
+                Status = user.Status,
+                OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
+                TotalSpent = user.TotalSpent,
+                OrderCount = user.OrderCount,
+                CreatedAt = user.CreatedAt,
+                LastLogin = user.LastLogin,
+                BanInfo = user.BanInfo
+            };
+
             var response = new AuthResponse
             {
                 Id = user.Id ?? string.Empty,
                 Username = user.Username,
+                DisplayName = user.DisplayName ?? user.Username,
                 Email = user.Email,
+                Role = user.Role,
+                Status = user.Status,
                 Token = token,
+                User = userResponse,
                 CreatedAt = user.CreatedAt
             };
 
             return Ok(ApiResponse<AuthResponse>.Ok(response, "Login successful."));
+        }
+        catch (UserBannedException ex)
+        {
+            // Ban check: HTTP 403 Forbidden with banInfo
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                message = ex.Message,
+                banInfo = ex.BanInfo
+            });
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -98,6 +131,89 @@ public class AuthController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Unified OTP verification endpoint supporting both registration activation and password reset.
+    /// purpose: "register" (returns Token + User) or "reset_password" (returns ResetToken).
+    /// </summary>
+    [HttpPost("verify-otp")]
+    [ProducesResponseType(typeof(ApiResponse<VerifyOtpResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request)
+    {
+        if (!ModelState.IsValid)
+        {
+            var validationErrors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .ToList();
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+        }
+
+        try
+        {
+            var purpose = string.IsNullOrWhiteSpace(request.Purpose) ? "register" : request.Purpose.Trim();
+            var result = await _authService.ProcessVerifyOtpAsync(request.Email, request.OTPCode, purpose);
+
+            if (string.Equals(purpose, "reset_password", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrEmpty(result.ResetToken))
+                {
+                    return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked OTP."));
+                }
+
+                return Ok(ApiResponse<VerifyOtpResponse>.Ok(new VerifyOtpResponse
+                {
+                    Purpose = "reset_password",
+                    ResetToken = result.ResetToken
+                }, "OTP verified successfully. You can now reset your password."));
+            }
+            else
+            {
+                if (result.User == null || string.IsNullOrEmpty(result.Token))
+                {
+                    return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked verification code."));
+                }
+
+                var userResponse = new UserResponse
+                {
+                    Id = result.User.Id ?? string.Empty,
+                    Username = result.User.Username,
+                    DisplayName = result.User.DisplayName ?? result.User.Username,
+                    Email = result.User.Email,
+                    Bio = result.User.Bio,
+                    Role = result.User.Role,
+                    Status = result.User.Status,
+                    OwnedItemKeys = result.User.OwnedItemKeys ?? new List<string>(),
+                    TotalSpent = result.User.TotalSpent,
+                    OrderCount = result.User.OrderCount,
+                    CreatedAt = result.User.CreatedAt,
+                    LastLogin = result.User.LastLogin,
+                    BanInfo = result.User.BanInfo
+                };
+
+                return Ok(ApiResponse<VerifyOtpResponse>.Ok(new VerifyOtpResponse
+                {
+                    Purpose = "register",
+                    Token = result.Token,
+                    User = userResponse
+                }, "Account verified successfully! Welcome to The Empty Room."));
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in VerifyOtp.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during OTP verification."));
+        }
+    }
+
+    /// <summary>
+    /// Legacy/Direct Email Verification endpoint.
+    /// </summary>
     [HttpPost("verify-email")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyOtpRequest request)
     {
@@ -117,6 +233,9 @@ public class AuthController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Request password reset OTP.
+    /// </summary>
     [HttpPost("forgot-password")]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request)
     {
@@ -137,34 +256,34 @@ public class AuthController : ControllerBase
         }
     }
 
-    [HttpPost("verify-otp")]
-    public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request)
-    {
-        try
-        {
-            bool isValid = await _authService.VerifyOtpAsync(request.Email, request.OTPCode);
-            if (!isValid)
-            {
-                return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked OTP."));
-            }
-
-            return Ok(ApiResponse<string?>.Ok(null, "OTP is valid."));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Unexpected error in VerifyOtp.");
-            return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<object>.Fail("An unexpected error occurred during OTP verification."));
-        }
-    }
-
+    /// <summary>
+    /// Reset password using ResetToken (v1.3.0) or fallback OTPCode.
+    /// </summary>
     [HttpPost("reset-password")]
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
     {
+        if (!ModelState.IsValid)
+        {
+            var validationErrors = ModelState.Values
+                .SelectMany(v => v.Errors)
+                .Select(e => e.ErrorMessage)
+                .ToList();
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+        }
+
+        var tokenOrOtp = !string.IsNullOrWhiteSpace(request.ResetToken) 
+            ? request.ResetToken 
+            : request.OTPCode;
+
+        if (string.IsNullOrWhiteSpace(tokenOrOtp))
+        {
+            return BadRequest(ApiResponse<object>.Fail("ResetToken or OTPCode is required."));
+        }
+
         try
         {
-            await _authService.ResetPasswordAsync(request.Email, request.OTPCode, request.NewPassword);
-            return Ok(ApiResponse<string?>.Ok(null, "Password has been reset successfully."));
+            await _authService.ResetPasswordAsync(request.Email, tokenOrOtp, request.NewPassword);
+            return Ok(ApiResponse<string?>.Ok(null, "Password has been reset successfully. Please log in with your new password."));
         }
         catch (InvalidOperationException ex)
         {
@@ -178,6 +297,9 @@ public class AuthController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Resend OTP for email verification.
+    /// </summary>
     [HttpPost("resend-verification-otp")]
     public async Task<IActionResult> ResendVerificationOtp([FromBody] ForgotPasswordRequest request)
     {
@@ -198,6 +320,9 @@ public class AuthController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Resend OTP for forgot password.
+    /// </summary>
     [HttpPost("resend-forgot-password-otp")]
     public async Task<IActionResult> ResendForgotPasswordOtp([FromBody] ForgotPasswordRequest request)
     {
