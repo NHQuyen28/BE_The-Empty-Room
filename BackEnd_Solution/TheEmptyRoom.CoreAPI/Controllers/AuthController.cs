@@ -43,7 +43,7 @@ public class AuthController : ControllerBase
             var user = await _authService.RegisterAsync(request.Username, request.Email, request.Password);
 
             return StatusCode(StatusCodes.Status201Created,
-               ApiResponse<object?>.Ok(null, "Registration successful. Please check your email for the verification code."));
+               ApiResponse<object?>.Ok(new { email = user.Email, devOtp = user.VerificationOTP }, "Registration successful. Please check your email for the verification code."));
         }
         catch (InvalidOperationException ex)
         {
