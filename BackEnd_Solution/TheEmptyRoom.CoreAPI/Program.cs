@@ -120,15 +120,13 @@ app.UseExceptionHandler(errorApp =>
 });
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+// Enable Swagger in all environments (Development & Production)
+app.UseSwagger();
+app.UseSwaggerUI(options =>
 {
-    app.UseSwagger();
-    app.UseSwaggerUI(options =>
-    {
-        options.SwaggerEndpoint("/swagger/v1/swagger.json", "The Empty Room API v1");
-        options.RoutePrefix = "swagger";
-    });
-}
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "The Empty Room API v1");
+    options.RoutePrefix = "swagger";
+});
 
 var forwardedHeadersOptions = new ForwardedHeadersOptions
 {
@@ -151,7 +149,12 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
-app.MapFallbackToFile("index.html");
+
+// Endpoint kiểm tra sức khỏe hệ thống (Keep-alive / UptimeRobot)
+app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow }));
+
+// Tự động điều hướng từ trang chủ "/" sang "/swagger" để không bị lỗi 404 khi vào backend
+app.MapGet("/", () => Results.Redirect("/swagger"));
 
 var payOSSettings = builder.Configuration.GetSection("PayOS").Get<TheEmptyRoom.Infrastructure.Data.PayOSSettings>();
 if (payOSSettings?.IsConfigured == true && !string.IsNullOrWhiteSpace(payOSSettings.WebhookUrl))
