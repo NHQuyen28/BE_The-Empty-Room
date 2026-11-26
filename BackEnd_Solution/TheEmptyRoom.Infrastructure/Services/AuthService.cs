@@ -116,7 +116,30 @@ public class AuthService : IAuthService
 
         if (!user.IsEmailVerified)
         {
-            throw new UnauthorizedAccessException("Please verify your email before logging in.");
+            // Tự động gia hạn và gửi lại OTP nếu mã cũ đã hết hạn hoặc chưa có
+            if (string.IsNullOrWhiteSpace(user.VerificationOTP) || user.VerificationOTPExpiryTime < DateTime.UtcNow)
+            {
+                var newOtp = GenerateSecureOtp();
+                user.VerificationOTP = newOtp;
+                user.VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
+                user.VerificationAttempts = 0;
+                await _userRepository.UpdateAsync(user);
+
+                var emailBody = EmailTemplates.GenerateVerifyAccountEmail(user.Username, newOtp);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", emailBody);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[EMAIL_ERROR] Failed sending unverified login OTP to {user.Email}: {ex.Message}");
+                    }
+                });
+            }
+
+            throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
         // Update last login
