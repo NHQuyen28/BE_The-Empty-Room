@@ -7,8 +7,8 @@ WORKDIR /src
 # Copy backend solution source files
 COPY BackEnd_Solution/ ./BackEnd_Solution/
 
-# Restore dependencies
-RUN dotnet restore BackEnd_Solution/TheEmptyRoom.slnx || dotnet restore BackEnd_Solution/TheEmptyRoom.CoreAPI/TheEmptyRoom.CoreAPI.csproj
+# Restore dependencies for CoreAPI and its dependencies
+RUN dotnet restore BackEnd_Solution/TheEmptyRoom.CoreAPI/TheEmptyRoom.CoreAPI.csproj
 
 # Publish release build
 RUN dotnet publish BackEnd_Solution/TheEmptyRoom.CoreAPI/TheEmptyRoom.CoreAPI.csproj -c Release -o /app/publish /p:UseAppHost=false
