@@ -31,7 +31,7 @@ public static class EmailTemplates
         string otpCode,
         string warningText)
     {
-        var formattedOtp = string.Join(" ", otpCode.ToCharArray());
+        var formattedOtp = otpCode.Trim();
 
         return $@"<!DOCTYPE html>
 <html lang=""vi"">
