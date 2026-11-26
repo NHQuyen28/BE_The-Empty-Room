@@ -15,30 +15,42 @@ public class EmailSender
 
     public virtual async Task SendEmailAsync(string toEmail, string subject, string body)
     {
-        var smtpServer = _configuration["EmailSettings:SmtpServer"];
-        if (!int.TryParse(_configuration["EmailSettings:SmtpPort"], out var smtpPort))
+        var smtpServer = _configuration["EmailSettings:SmtpServer"] ?? "smtp.gmail.com";
+        if (string.IsNullOrWhiteSpace(smtpServer)) smtpServer = "smtp.gmail.com";
+
+        if (!int.TryParse(_configuration["EmailSettings:SmtpPort"], out var smtpPort) || smtpPort <= 0)
         {
             smtpPort = 587;
         }
-        var senderEmail = _configuration["EmailSettings:SenderEmail"];
-        var senderPassword = _configuration["EmailSettings:SenderPassword"];
-        var senderName = _configuration["EmailSettings:SenderName"];
+        var senderEmail = _configuration["EmailSettings:SenderEmail"]?.Trim();
+        var senderPassword = _configuration["EmailSettings:SenderPassword"]?.Replace(" ", "").Trim();
+        var senderName = _configuration["EmailSettings:SenderName"]?.Trim();
+        if (string.IsNullOrWhiteSpace(senderName)) senderName = "The Empty Room Security";
+
+        if (string.IsNullOrWhiteSpace(senderEmail) || string.IsNullOrWhiteSpace(senderPassword))
+        {
+            Console.WriteLine("[EMAIL_CONFIG_MISSING] EmailSettings:SenderEmail or SenderPassword is empty in environment variables.");
+            throw new InvalidOperationException("Email settings (SenderEmail / SenderPassword) are not configured.");
+        }
 
         using var client = new SmtpClient(smtpServer, smtpPort)
         {
             Credentials = new NetworkCredential(senderEmail, senderPassword),
-            EnableSsl = true
+            EnableSsl = true,
+            Timeout = 10000 // 10 seconds timeout max
         };
 
         using var mailMessage = new MailMessage
         {
-            From = new MailAddress(senderEmail!, senderName),
+            From = new MailAddress(senderEmail, senderName),
             Subject = subject,
             Body = body,
             IsBodyHtml = true
         };
-        mailMessage.To.Add(toEmail);
+        mailMessage.To.Add(toEmail.Trim());
 
+        Console.WriteLine($"[EMAIL_SENDING] Sending email to {toEmail} via {smtpServer}:{smtpPort} with account '{senderEmail}'...");
         await client.SendMailAsync(mailMessage);
+        Console.WriteLine($"[EMAIL_SUCCESS] Verification email successfully sent to {toEmail}!");
     }
 }

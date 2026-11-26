@@ -73,16 +73,19 @@ public class AuthService : IAuthService
 
         string body = EmailTemplates.GenerateVerifyAccountEmail(createdUser.Username, otp);
 
-        try
+        // Gửi email không đồng bộ trong nền (background) để response HTTP trả về ngay tức thì (<100ms)
+        _ = Task.Run(async () =>
         {
-            await _emailSender.SendEmailAsync(createdUser.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", body);
-        }
-        catch (Exception ex)
-        {
-            // Do not delete the user account if SMTP fails (e.g. Gmail App Password not yet configured or cloud SMTP blocked)
-            // Log the error and OTP code to server console so registration never breaks
-            Console.WriteLine($"[EMAIL_WARNING] Failed to send email to {createdUser.Email}: {ex.Message}. Registration OTP fallback: [{otp}]");
-        }
+            try
+            {
+                await _emailSender.SendEmailAsync(createdUser.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", body);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[EMAIL_ERROR] Failed to send email to {createdUser.Email}: {ex.Message}");
+                Console.WriteLine($"[AUTH_OTP_FALLBACK] OTP code for '{createdUser.Username}' is: [{otp}]");
+            }
+        });
 
         return createdUser;
     }
