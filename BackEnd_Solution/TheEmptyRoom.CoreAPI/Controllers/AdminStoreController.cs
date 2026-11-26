@@ -8,7 +8,7 @@ using TheEmptyRoom.Infrastructure.Models;
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
 [ApiController]
-[Authorize(Roles = "admin")]
+[Authorize(Roles = "admin,ADMIN")]
 [Route("api/admin/store")]
 public class AdminStoreController : ControllerBase
 {

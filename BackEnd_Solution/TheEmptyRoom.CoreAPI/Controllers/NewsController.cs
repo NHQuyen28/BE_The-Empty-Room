@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
@@ -11,10 +12,12 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class NewsController : ControllerBase
 {
     private readonly INewsRepository _newsRepository;
+    private readonly IMemoryCache? _cache;
 
-    public NewsController(INewsRepository newsRepository)
+    public NewsController(INewsRepository newsRepository, IMemoryCache? cache = null)
     {
         _newsRepository = newsRepository;
+        _cache = cache;
     }
 
     [HttpGet]
@@ -22,7 +25,20 @@ public class NewsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<List<NewsPostResponse>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetPublishedNews([FromQuery] string? category = null)
     {
-        var newsPosts = await _newsRepository.GetPublishedAsync(category);
+        var cacheKey = $"ter_public_news_{category?.ToLowerInvariant() ?? "all"}";
+        List<NewsPost> newsPosts;
+        if (_cache != null)
+        {
+            newsPosts = await _cache.GetOrCreateAsync(cacheKey, async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(3);
+                return await _newsRepository.GetPublishedAsync(category);
+            }) ?? new List<NewsPost>();
+        }
+        else
+        {
+            newsPosts = await _newsRepository.GetPublishedAsync(category);
+        }
         var response = newsPosts.Select(MapToNewsResponse).ToList();
         return Ok(ApiResponse<List<NewsPostResponse>>.Ok(response, "Public news retrieved successfully."));
     }

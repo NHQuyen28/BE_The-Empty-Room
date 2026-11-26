@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
@@ -13,22 +14,38 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/paid-items")]
 public class SkinsController : ControllerBase
 {
+    private const string ActiveSkinsCacheKey = "ter_active_skins";
     private readonly ISkinRepository _skinRepository;
     private readonly IUserRepository _userRepository;
+    private readonly IMemoryCache? _cache;
 
     public SkinsController(
         ISkinRepository skinRepository,
-        IUserRepository userRepository)
+        IUserRepository userRepository,
+        IMemoryCache? cache = null)
     {
         _skinRepository = skinRepository;
         _userRepository = userRepository;
+        _cache = cache;
     }
 
     [HttpGet]
     [AllowAnonymous]
     public async Task<IActionResult> GetActiveSkins([FromQuery] string? rarity)
     {
-        var skins = await _skinRepository.GetActiveAsync();
+        List<Skin> skins;
+        if (_cache != null)
+        {
+            skins = await _cache.GetOrCreateAsync(ActiveSkinsCacheKey, async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5);
+                return await _skinRepository.GetActiveAsync();
+            }) ?? new List<Skin>();
+        }
+        else
+        {
+            skins = await _skinRepository.GetActiveAsync();
+        }
 
         if (!string.IsNullOrWhiteSpace(rarity) && !string.Equals(rarity, "all", StringComparison.OrdinalIgnoreCase))
         {

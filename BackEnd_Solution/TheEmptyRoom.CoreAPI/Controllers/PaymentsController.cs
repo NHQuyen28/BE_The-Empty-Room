@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using PayOS.Exceptions;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
@@ -29,6 +30,7 @@ public class PaymentsController : ControllerBase
 
     [HttpGet("return")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public IActionResult PaymentReturn()
     {
         return PaymentCallbackPage("return");
@@ -36,6 +38,7 @@ public class PaymentsController : ControllerBase
 
     [HttpOptions("return")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public IActionResult PaymentReturnOptions()
     {
         return NoContent();
@@ -43,6 +46,7 @@ public class PaymentsController : ControllerBase
 
     [HttpPost("return")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public IActionResult PaymentReturnPost()
     {
         return PaymentCallbackPage("return");
@@ -50,6 +54,7 @@ public class PaymentsController : ControllerBase
 
     [HttpGet("cancel")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public async Task<IActionResult> PaymentCancel([FromQuery] long? orderCode)
     {
         if (orderCode.HasValue)
@@ -65,6 +70,7 @@ public class PaymentsController : ControllerBase
 
     [HttpOptions("cancel")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public IActionResult PaymentCancelOptions()
     {
         return NoContent();
@@ -72,6 +78,7 @@ public class PaymentsController : ControllerBase
 
     [HttpPost("cancel")]
     [AllowAnonymous]
+    [EnableCors("PayOSCallbacks")]
     public async Task<IActionResult> PaymentCancelPost([FromQuery] long? orderCode)
     {
         if (orderCode.HasValue)
@@ -148,6 +155,10 @@ public class PaymentsController : ControllerBase
                 Amount = payment.Amount,
                 CheckoutUrl = payment.CheckoutUrl ?? string.Empty,
                 QrCode = payment.QrCode,
+                Bin = payment.Bin,
+                AccountNumber = payment.AccountNumber,
+                AccountName = payment.AccountName,
+                Description = payment.Description,
                 Status = "pending"
             }, "PayOS checkout created."));
         }

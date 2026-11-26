@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
@@ -8,7 +9,7 @@ using TheEmptyRoom.Infrastructure.Models;
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
 [ApiController]
-[Authorize(Roles = "admin")]
+[Authorize(Roles = "admin,ADMIN")]
 [Route("api/admin/users")]
 public class AdminUsersController : ControllerBase
 {
@@ -47,13 +48,26 @@ public class AdminUsersController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetUserById(string id)
     {
-        var user = await _userRepository.GetByIdAsync(id);
-        if (user == null)
+        User? user = null;
+
+        // Support "me" or FE mock avatar link "USR-8901"
+        if (string.Equals(id, "me", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(id, "USR-8901", StringComparison.OrdinalIgnoreCase))
         {
-            return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
+            var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (!string.IsNullOrEmpty(currentUserId))
+            {
+                user = await _userRepository.GetByIdAsync(currentUserId);
+            }
         }
 
-        var payments = await _paymentRepository.GetByUserIdAsync(id);
+        user ??= await _userRepository.GetByIdAsync(id);
+        if (user == null)
+        {
+            return NotFound(ApiResponse<object>.Fail($"User với ID hoặc Username '{id}' không tồn tại."));
+        }
+
+        var payments = await _paymentRepository.GetByUserIdAsync(user.Id ?? id);
         var orderResponses = payments.Select(p => new PaymentResponse
         {
             Id = p.Id ?? string.Empty,

@@ -3,6 +3,7 @@ using MongoDB.Bson.Serialization.Attributes;
 
 namespace TheEmptyRoom.Infrastructure.Models;
 
+[BsonIgnoreExtraElements]
 public class UserBanInfo
 {
     [BsonElement("reason")]
@@ -24,6 +25,7 @@ public class UserBanInfo
     public string? Note { get; set; }
 }
 
+[BsonIgnoreExtraElements]
 public class User
 {
     [BsonId]

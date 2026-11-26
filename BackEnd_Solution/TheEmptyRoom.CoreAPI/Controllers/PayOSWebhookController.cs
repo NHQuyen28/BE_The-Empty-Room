@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using PayOS.Models.Webhooks;
 using TheEmptyRoom.Infrastructure.Interfaces;
@@ -7,8 +8,10 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 
 [ApiController]
 [AllowAnonymous]
+[EnableCors("PayOSCallbacks")]
 [Route("api/payment/payos/webhook")]
 [Route("api/webhooks/payos")]
+[Route("api/payments/payos-webhook")]
 public class PayOSWebhookController : ControllerBase
 {
     private readonly IPayOSPaymentService _paymentService;

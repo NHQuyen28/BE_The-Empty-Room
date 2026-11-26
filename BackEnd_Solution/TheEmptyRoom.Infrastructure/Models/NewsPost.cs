@@ -3,6 +3,7 @@ using MongoDB.Bson.Serialization.Attributes;
 
 namespace TheEmptyRoom.Infrastructure.Models;
 
+[BsonIgnoreExtraElements]
 public class NewsPost
 {
     [BsonId]

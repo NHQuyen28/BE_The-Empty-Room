@@ -7,6 +7,18 @@ namespace TheEmptyRoom.Infrastructure.Data;
 
 public class MongoDbContext
 {
+    static MongoDbContext()
+    {
+        var conventionPack = new MongoDB.Bson.Serialization.Conventions.ConventionPack
+        {
+            new MongoDB.Bson.Serialization.Conventions.IgnoreExtraElementsConvention(true)
+        };
+        MongoDB.Bson.Serialization.Conventions.ConventionRegistry.Register(
+            "TER_GlobalIgnoreExtraElements",
+            conventionPack,
+            _ => true);
+    }
+
     private readonly IMongoDatabase _database;
     private readonly MongoDbSettings _settings;
     private readonly ILogger<MongoDbContext> _logger;
@@ -62,9 +74,21 @@ public class MongoDbContext
         try
         {
             var paymentOrderCodeIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.OrderCode);
-            Payments.Indexes.CreateOne(new CreateIndexModel<Models.Payment>(
-                paymentOrderCodeIndex,
-                new CreateIndexOptions { Unique = true, Name = "ux_payments_order_code" }));
+            var paymentUserIdIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.UserId);
+            var paymentStatusIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.Status);
+
+            Payments.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<Models.Payment>(
+                    paymentOrderCodeIndex,
+                    new CreateIndexOptions { Unique = true, Name = "ux_payments_order_code" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentUserIdIndex,
+                    new CreateIndexOptions { Name = "ix_payments_user_id" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentStatusIndex,
+                    new CreateIndexOptions { Name = "ix_payments_status" })
+            });
         }
         catch (Exception ex)
         {

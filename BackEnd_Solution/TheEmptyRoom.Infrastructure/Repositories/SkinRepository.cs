@@ -1,3 +1,4 @@
+using MongoDB.Bson;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Interfaces;
@@ -28,9 +29,17 @@ public class SkinRepository : ISkinRepository
 
     public async Task<Skin?> GetByIdAsync(string id)
     {
-        return await _context.Skins
-            .Find(s => s.Id == id)
-            .FirstOrDefaultAsync();
+        if (string.IsNullOrWhiteSpace(id)) return null;
+
+        if (ObjectId.TryParse(id, out _))
+        {
+            return await _context.Skins
+                .Find(s => s.Id == id)
+                .FirstOrDefaultAsync();
+        }
+
+        // Fallback: If not an ObjectId, allow finding by ItemKey (e.g. SKIN_PRIME_GOLD)
+        return await GetByKeyAsync(id);
     }
 
     public async Task<Skin?> GetByKeyAsync(string itemKey)

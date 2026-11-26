@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Exceptions;
@@ -23,6 +24,7 @@ public class AuthController : ControllerBase
     /// Register a new user account.
     /// </summary>
     [HttpPost("register")]
+    [EnableRateLimiting("auth-limiter")]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> Register([FromBody] RegisterRequest request)
@@ -59,6 +61,7 @@ public class AuthController : ControllerBase
     /// Authenticate a user with username/email and password.
     /// </summary>
     [HttpPost("login")]
+    [EnableRateLimiting("auth-limiter")]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
@@ -136,6 +139,7 @@ public class AuthController : ControllerBase
     /// purpose: "register" (returns Token + User) or "reset_password" (returns ResetToken).
     /// </summary>
     [HttpPost("verify-otp")]
+    [EnableRateLimiting("otp-limiter")]
     [ProducesResponseType(typeof(ApiResponse<VerifyOtpResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpRequest request)
@@ -215,6 +219,7 @@ public class AuthController : ControllerBase
     /// Legacy/Direct Email Verification endpoint.
     /// </summary>
     [HttpPost("verify-email")]
+    [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyOtpRequest request)
     {
         try
@@ -237,6 +242,7 @@ public class AuthController : ControllerBase
     /// Request password reset OTP.
     /// </summary>
     [HttpPost("forgot-password")]
+    [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest request)
     {
         try
@@ -260,6 +266,7 @@ public class AuthController : ControllerBase
     /// Reset password using ResetToken (v1.3.0) or fallback OTPCode.
     /// </summary>
     [HttpPost("reset-password")]
+    [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest request)
     {
         if (!ModelState.IsValid)

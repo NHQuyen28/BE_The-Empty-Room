@@ -14,6 +14,9 @@ public class PaymentResponse
     public string? Description { get; set; }
     public string CheckoutUrl { get; set; } = string.Empty;
     public string? QrCode { get; set; }
+    public string? Bin { get; set; }
+    public string? AccountNumber { get; set; }
+    public string? AccountName { get; set; }
     public string? TransactionRef { get; set; }
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

@@ -27,6 +27,7 @@ public static class PaymentStatus
         string.Equals(status, LegacyCancelled, StringComparison.OrdinalIgnoreCase);
 }
 
+[BsonIgnoreExtraElements]
 public class Payment
 {
     [BsonId]
@@ -36,6 +37,15 @@ public class Payment
     [BsonRepresentation(BsonType.ObjectId)]
     [BsonElement("userId")]
     public string UserId { get; set; } = string.Empty;
+
+    [BsonElement("UserId")]
+    [BsonRepresentation(BsonType.ObjectId)]
+    [BsonIgnoreIfNull]
+    private string? LegacyUserId
+    {
+        get => null;
+        set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(UserId)) UserId = value; }
+    }
 
     [BsonElement("username")]
     public string Username { get; set; } = string.Empty;
@@ -52,9 +62,26 @@ public class Payment
     [BsonElement("orderCode")]
     public long OrderCode { get; set; }
 
+    [BsonElement("OrderCode")]
+    [BsonIgnoreIfNull]
+    private long? LegacyOrderCode
+    {
+        get => null;
+        set { if (value.HasValue && OrderCode == 0) OrderCode = value.Value; }
+    }
+
     [BsonElement("amount")]
     [BsonRepresentation(BsonType.Decimal128)]
     public decimal Amount { get; set; }
+
+    [BsonElement("Amount")]
+    [BsonRepresentation(BsonType.Decimal128)]
+    [BsonIgnoreIfNull]
+    private decimal? LegacyAmount
+    {
+        get => null;
+        set { if (value.HasValue && Amount == 0) Amount = value.Value; }
+    }
 
     [BsonElement("paymentGateway")]
     public string PaymentGateway { get; set; } = "PayOS";
@@ -62,8 +89,24 @@ public class Payment
     [BsonElement("description")]
     public string Description { get; set; } = string.Empty;
 
+    [BsonElement("Description")]
+    [BsonIgnoreIfNull]
+    private string? LegacyDescription
+    {
+        get => null;
+        set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(Description)) Description = value; }
+    }
+
     [BsonElement("checkoutUrl")]
     public string CheckoutUrl { get; set; } = string.Empty;
+
+    [BsonElement("CheckoutUrl")]
+    [BsonIgnoreIfNull]
+    private string? LegacyCheckoutUrl
+    {
+        get => null;
+        set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(CheckoutUrl)) CheckoutUrl = value; }
+    }
 
     [BsonElement("qrCode")]
     public string? QrCode { get; set; }
@@ -71,17 +114,68 @@ public class Payment
     [BsonElement("paymentLinkId")]
     public string? PaymentLinkId { get; set; }
 
+    [BsonElement("PaymentLinkId")]
+    [BsonIgnoreIfNull]
+    private string? LegacyPaymentLinkId
+    {
+        get => null;
+        set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(PaymentLinkId)) PaymentLinkId = value; }
+    }
+
     [BsonElement("status")]
     public string Status { get; set; } = PaymentStatus.Pending;
+
+    [BsonElement("Status")]
+    [BsonIgnoreIfNull]
+    private string? LegacyStatus
+    {
+        get => null;
+        set
+        {
+            if (!string.IsNullOrEmpty(value))
+            {
+                if (string.Equals(value, "Paid", StringComparison.OrdinalIgnoreCase))
+                    Status = PaymentStatus.Paid;
+                else if (string.Equals(value, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                    Status = PaymentStatus.Cancelled;
+                else
+                    Status = value.ToLowerInvariant();
+            }
+        }
+    }
 
     [BsonElement("transactionRef")]
     public string? TransactionRef { get; set; }
 
+    [BsonElement("Reference")]
+    [BsonIgnoreIfNull]
+    private string? LegacyReference
+    {
+        get => null;
+        set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(TransactionRef)) TransactionRef = value; }
+    }
+
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
+    [BsonElement("CreatedAt")]
+    [BsonIgnoreIfNull]
+    private DateTime? LegacyCreatedAt
+    {
+        get => null;
+        set { if (value.HasValue && CreatedAt == default) CreatedAt = value.Value; }
+    }
+
     [BsonElement("paidAt")]
     public DateTime? PaidAt { get; set; }
+
+    [BsonElement("PaidAt")]
+    [BsonIgnoreIfNull]
+    private DateTime? LegacyPaidAt
+    {
+        get => null;
+        set { if (value.HasValue && !PaidAt.HasValue) PaidAt = value.Value; }
+    }
 
     [BsonElement("note")]
     public string? Note { get; set; }

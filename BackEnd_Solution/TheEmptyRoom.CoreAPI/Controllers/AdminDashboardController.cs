@@ -6,7 +6,7 @@ using TheEmptyRoom.Infrastructure.Interfaces;
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
 [ApiController]
-[Authorize(Roles = "admin")]
+[Authorize(Roles = "admin,ADMIN")]
 [Route("api/admin/dashboard")]
 public class AdminDashboardController : ControllerBase
 {
