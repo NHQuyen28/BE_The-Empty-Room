@@ -122,6 +122,18 @@ public class AuthController : ControllerBase
                 banInfo = ex.BanInfo
             });
         }
+        catch (AccountNotVerifiedException ex)
+        {
+            // Chuyển hướng người dùng sang trang xác thực OTP
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                requiresVerification = true,
+                email = ex.Email,
+                username = ex.Username,
+                message = ex.Message
+            });
+        }
         catch (UnauthorizedAccessException ex)
         {
             return Unauthorized(ApiResponse<object>.Fail(ex.Message));

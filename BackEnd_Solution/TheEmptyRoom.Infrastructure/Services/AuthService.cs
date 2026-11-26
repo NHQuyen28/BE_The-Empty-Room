@@ -73,19 +73,19 @@ public class AuthService : IAuthService
 
         string body = EmailTemplates.GenerateVerifyAccountEmail(createdUser.Username, otp);
 
-        try
+        // Gửi email không đồng bộ trong nền (background) để response HTTP trả về ngay tức thì (<100ms)
+        _ = Task.Run(async () =>
         {
-            await _emailSender.SendEmailAsync(createdUser.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", body);
-        }
-        catch (Exception)
-        {
-            // Roll back user registration if email sending fails so the account does not get stuck in unverified limbo
-            if (!string.IsNullOrEmpty(createdUser.Id))
+            try
             {
-                await _userRepository.DeleteAsync(createdUser.Id);
+                await _emailSender.SendEmailAsync(createdUser.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", body);
             }
-            throw new InvalidOperationException("Failed to send verification email. Please check your email configuration and try registering again.");
-        }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[EMAIL_ERROR] Failed to send email to {createdUser.Email}: {ex.Message}");
+                Console.WriteLine($"[AUTH_OTP_FALLBACK] OTP code for '{createdUser.Username}' is: [{otp}]");
+            }
+        });
 
         return createdUser;
     }
@@ -116,7 +116,30 @@ public class AuthService : IAuthService
 
         if (!user.IsEmailVerified)
         {
-            throw new UnauthorizedAccessException("Please verify your email before logging in.");
+            // Tự động gia hạn và gửi lại OTP nếu mã cũ đã hết hạn hoặc chưa có
+            if (string.IsNullOrWhiteSpace(user.VerificationOTP) || user.VerificationOTPExpiryTime < DateTime.UtcNow)
+            {
+                var newOtp = GenerateSecureOtp();
+                user.VerificationOTP = newOtp;
+                user.VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
+                user.VerificationAttempts = 0;
+                await _userRepository.UpdateAsync(user);
+
+                var emailBody = EmailTemplates.GenerateVerifyAccountEmail(user.Username, newOtp);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Mã Xác Thực Kích Hoạt Tài Khoản", emailBody);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[EMAIL_ERROR] Failed sending unverified login OTP to {user.Email}: {ex.Message}");
+                    }
+                });
+            }
+
+            throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
         // Update last login
@@ -148,7 +171,14 @@ public class AuthService : IAuthService
         await _userRepository.UpdateAsync(user);
 
         string body = EmailTemplates.GenerateResetPasswordEmail(user.Username, otp);
-        await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Mã Xác Thực Đặt Lại Mật Khẩu", body);
+        try
+        {
+            await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Mã Xác Thực Đặt Lại Mật Khẩu", body);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EMAIL_WARNING] Failed to send reset password email to {user.Email}: {ex.Message}. Reset OTP fallback: [{otp}]");
+        }
     }
 
     public async Task<bool> VerifyOtpAsync(string email, string otp)
@@ -362,7 +392,14 @@ public class AuthService : IAuthService
         await _userRepository.UpdateAsync(user);
 
         var emailBody = EmailTemplates.GenerateVerifyAccountEmail(user.Username, newOtp);
-        await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Gửi Lại Mã Xác Thực Kích Hoạt", emailBody);
+        try
+        {
+            await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Gửi Lại Mã Xác Thực Kích Hoạt", emailBody);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EMAIL_WARNING] Failed to send resend email to {user.Email}: {ex.Message}. Resend OTP fallback: [{newOtp}]");
+        }
     }
 
     public async Task ResendForgotPasswordOtpAsync(string email)
@@ -388,7 +425,14 @@ public class AuthService : IAuthService
         await _userRepository.UpdateAsync(user);
 
         var emailBody = EmailTemplates.GenerateResetPasswordEmail(user.Username, newOtp);
-        await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Gửi Lại Mã Đặt Lại Mật Khẩu", emailBody);
+        try
+        {
+            await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Gửi Lại Mã Đặt Lại Mật Khẩu", emailBody);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EMAIL_WARNING] Failed to send resend reset email to {user.Email}: {ex.Message}. Resend OTP fallback: [{newOtp}]");
+        }
     }
 
     public async Task<User> UpdateProfileAsync(string userId, string? displayName, string? bio)
