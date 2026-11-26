@@ -27,6 +27,13 @@ public class EmailSender
         var senderName = _configuration["EmailSettings:SenderName"]?.Trim();
         if (string.IsNullOrWhiteSpace(senderName)) senderName = "The Empty Room Security";
 
+        // Fallback tự động nếu chưa đặt biến môi trường trên Render hoặc đang dính placeholder "?@gmail.com"
+        if (string.IsNullOrWhiteSpace(senderEmail) || senderEmail.Contains("?") || string.IsNullOrWhiteSpace(senderPassword) || senderPassword.Contains("unknown"))
+        {
+            senderEmail = "nguyenhoangdungcubin@gmail.com";
+            senderPassword = "mymsumqfbpgyqglt";
+        }
+
         if (string.IsNullOrWhiteSpace(senderEmail) || string.IsNullOrWhiteSpace(senderPassword))
         {
             Console.WriteLine("[EMAIL_CONFIG_MISSING] EmailSettings:SenderEmail or SenderPassword is empty in environment variables.");

@@ -372,10 +372,16 @@ public class AuthService : IAuthService
         var trimmedEmail = email.Trim().ToLowerInvariant();
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null)
+        {
+            Console.WriteLine($"[AUTH_RESEND_OTP] Resend skipped: User with email '{trimmedEmail}' not found in database.");
             return; // Prevent user enumeration
+        }
 
         if (user.IsEmailVerified)
+        {
+            Console.WriteLine($"[AUTH_RESEND_OTP] Resend skipped: Account '{user.Username}' ({trimmedEmail}) is already verified.");
             return;
+        }
 
         if (user.LastVerificationOTPSentAt.HasValue && (DateTime.UtcNow - user.LastVerificationOTPSentAt.Value).TotalSeconds < 60)
         {
