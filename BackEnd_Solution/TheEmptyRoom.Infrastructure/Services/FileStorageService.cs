@@ -42,7 +42,7 @@ public class FileStorageService : IFileStorageService
             webRootPath = Path.Combine(_environment.ContentRootPath, "wwwroot");
         }
 
-        var uploadsFolder = Path.Combine(webRootPath, "uploads");
+        var uploadsFolder = Path.Combine(webRootPath, "images", "UploadPosts");
         if (!Directory.Exists(uploadsFolder))
         {
             Directory.CreateDirectory(uploadsFolder);
@@ -56,6 +56,23 @@ public class FileStorageService : IFileStorageService
             await file.CopyToAsync(stream);
         }
 
-        return $"/uploads/{uniqueFileName}";
+        // Đồng bộ thêm vào FE public/images/UploadPosts nếu đang chạy dev local cùng repo
+        try
+        {
+            var feUploadPostsDir = Path.GetFullPath(Path.Combine(
+                _environment.ContentRootPath,
+                "..", "..", "..", "FE_The-Empty-Room", "public", "images", "UploadPosts"));
+            if (Directory.Exists(feUploadPostsDir))
+            {
+                var feFilePath = Path.Combine(feUploadPostsDir, uniqueFileName);
+                File.Copy(filePath, feFilePath, overwrite: true);
+            }
+        }
+        catch
+        {
+            // Bỏ qua nếu chạy trên môi trường deploy độc lập
+        }
+
+        return $"/images/UploadPosts/{uniqueFileName}";
     }
 }
