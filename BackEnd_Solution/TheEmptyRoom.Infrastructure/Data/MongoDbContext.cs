@@ -44,6 +44,9 @@ public class MongoDbContext
     public IMongoCollection<NewsPost> NewsPosts =>
         _database.GetCollection<NewsPost>(_settings.NewsPostsCollectionName);
 
+    public IMongoCollection<OtpToken> OtpTokens =>
+        _database.GetCollection<OtpToken>(_settings.OtpTokensCollectionName);
+
     public IMongoDatabase Database => _database;
 
     private void InitializeIndexes()
@@ -61,10 +64,18 @@ public class MongoDbContext
             var statusIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Status);
             var statusIndexModel = new CreateIndexModel<User>(statusIndexKeys, new CreateIndexOptions { Name = "ix_users_status" });
 
-            var resetTokenIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.ResetToken);
-            var resetTokenIndexModel = new CreateIndexModel<User>(resetTokenIndexKeys, new CreateIndexOptions { Name = "ix_users_reset_token", Sparse = true });
+            var pendingUsersTtlKeys = Builders<User>.IndexKeys.Ascending(u => u.CreatedAt);
+            var pendingUsersTtlOptions = new CreateIndexOptions<User>
+            {
+                Name = "ttl_users_pending_created_at",
+                ExpireAfter = TimeSpan.FromHours(24),
+                PartialFilterExpression = Builders<User>.Filter.And(
+                    Builders<User>.Filter.Eq(u => u.Status, "PENDING"),
+                    Builders<User>.Filter.Eq(u => u.IsEmailVerified, false))
+            };
+            var pendingUsersTtlModel = new CreateIndexModel<User>(pendingUsersTtlKeys, pendingUsersTtlOptions);
 
-            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, resetTokenIndexModel });
+            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, pendingUsersTtlModel });
         }
         catch (Exception ex)
         {
@@ -124,6 +135,28 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "NewsPosts index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var otpUserPurposeIndexKeys = Builders<OtpToken>.IndexKeys
+                .Ascending(t => t.UserId)
+                .Ascending(t => t.Purpose);
+            var otpTtlIndexKeys = Builders<OtpToken>.IndexKeys.Ascending(t => t.ExpiresAt);
+
+            OtpTokens.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<OtpToken>(
+                    otpUserPurposeIndexKeys,
+                    new CreateIndexOptions { Unique = true, Name = "ux_otptokens_userid_purpose" }),
+                new CreateIndexModel<OtpToken>(
+                    otpTtlIndexKeys,
+                    new CreateIndexOptions { ExpireAfter = TimeSpan.Zero, Name = "ttl_otptokens_expires_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "OtpTokens index creation skipped or encountered an issue.");
         }
     }
 }

@@ -22,7 +22,6 @@ public class CreateSkinRequest
     [Required(ErrorMessage = "Mô tả skin là bắt buộc.")]
     public string Description { get; set; } = string.Empty;
 
-    public string? Lore { get; set; }
     public string? ImageUrl { get; set; }
     public string? ImagePlaceholderText { get; set; }
     public List<string>? Features { get; set; }

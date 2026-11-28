@@ -123,7 +123,6 @@ public class AdminStoreController : ControllerBase
             Rarity = request.Rarity.ToLowerInvariant(),
             Price = request.Price,
             Description = request.Description,
-            Lore = request.Lore,
             ImageUrl = request.ImageUrl,
             ImagePlaceholderText = request.ImagePlaceholderText ?? $"[SKIN: {request.ItemKey}]",
             Features = request.Features ?? new List<string>(),
@@ -155,7 +154,6 @@ public class AdminStoreController : ControllerBase
         if (!string.IsNullOrWhiteSpace(request.Rarity)) skin.Rarity = request.Rarity.ToLowerInvariant();
         if (request.Price.HasValue) skin.Price = request.Price.Value;
         if (!string.IsNullOrWhiteSpace(request.Description)) skin.Description = request.Description;
-        if (request.Lore != null) skin.Lore = request.Lore;
         if (request.ImageUrl != null) skin.ImageUrl = request.ImageUrl;
         if (request.ImagePlaceholderText != null) skin.ImagePlaceholderText = request.ImagePlaceholderText;
         if (request.Features != null) skin.Features = request.Features;
@@ -219,7 +217,6 @@ public class AdminStoreController : ControllerBase
             Rarity = skin.Rarity,
             Price = skin.Price,
             Description = skin.Description,
-            Lore = skin.Lore ?? string.Empty,
             Features = skin.Features ?? new List<string>(),
             Owned = false,
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[SKIN: {skin.ItemKey}]",

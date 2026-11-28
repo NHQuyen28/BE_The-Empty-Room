@@ -52,45 +52,42 @@ public class UserRepository : IUserRepository
         return await GetByUsernameAsync(id) ?? await GetByEmailAsync(id);
     }
 
+    private static BsonRegularExpression ExactCaseInsensitiveRegex(string value)
+    {
+        return new BsonRegularExpression($"^{Regex.Escape(value.Trim())}$", "i");
+    }
+
     public async Task<User?> GetByUsernameAsync(string username)
     {
-        var pattern = $"^{Regex.Escape(username.Trim())}$";
-        var filter = Builders<User>.Filter.Regex(u => u.Username, new BsonRegularExpression(pattern, "i"));
+        var filter = Builders<User>.Filter.Regex(u => u.Username, ExactCaseInsensitiveRegex(username));
         return await _context.Users.Find(filter).FirstOrDefaultAsync();
     }
 
     public async Task<User?> GetByEmailAsync(string email)
     {
-        var trimmedEmail = email.Trim().ToLowerInvariant();
-        return await _context.Users
-            .Find(u => u.Email == trimmedEmail)
-            .FirstOrDefaultAsync();
+        var filter = Builders<User>.Filter.Regex(u => u.Email, ExactCaseInsensitiveRegex(email));
+        return await _context.Users.Find(filter).FirstOrDefaultAsync();
     }
 
     public async Task<User?> GetByUsernameOrEmailAsync(string identifier)
     {
-        var trimmed = identifier.Trim();
-        var lower = trimmed.ToLowerInvariant();
-        var pattern = $"^{Regex.Escape(trimmed)}$";
+        var regex = ExactCaseInsensitiveRegex(identifier);
         var filter = Builders<User>.Filter.Or(
-            Builders<User>.Filter.Regex(u => u.Username, new BsonRegularExpression(pattern, "i")),
-            Builders<User>.Filter.Eq(u => u.Email, lower));
+            Builders<User>.Filter.Regex(u => u.Username, regex),
+            Builders<User>.Filter.Regex(u => u.Email, regex));
         return await _context.Users.Find(filter).FirstOrDefaultAsync();
     }
 
     public async Task<bool> ExistsByUsernameAsync(string username)
     {
-        var pattern = $"^{Regex.Escape(username.Trim())}$";
-        var filter = Builders<User>.Filter.Regex(u => u.Username, new BsonRegularExpression(pattern, "i"));
+        var filter = Builders<User>.Filter.Regex(u => u.Username, ExactCaseInsensitiveRegex(username));
         return await _context.Users.Find(filter).AnyAsync();
     }
 
     public async Task<bool> ExistsByEmailAsync(string email)
     {
-        var trimmedEmail = email.Trim().ToLowerInvariant();
-        return await _context.Users
-            .Find(u => u.Email == trimmedEmail)
-            .AnyAsync();
+        var filter = Builders<User>.Filter.Regex(u => u.Email, ExactCaseInsensitiveRegex(email));
+        return await _context.Users.Find(filter).AnyAsync();
     }
 
     public async Task<User> CreateAsync(User user)

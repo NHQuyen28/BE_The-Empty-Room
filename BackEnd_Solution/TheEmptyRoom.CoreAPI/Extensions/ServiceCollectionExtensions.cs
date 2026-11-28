@@ -33,8 +33,14 @@ public static class ServiceCollectionExtensions
             });
         });
 
+        // Gemini / Pangea AI Configuration
+        services.Configure<GeminiSettings>(
+            configuration.GetSection(GeminiSettings.SectionName));
+        services.AddHttpClient<IPangeaAiService, PangeaAiService>();
+
         // Repositories & Services
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
         services.AddScoped<ISkinRepository, SkinRepository>();

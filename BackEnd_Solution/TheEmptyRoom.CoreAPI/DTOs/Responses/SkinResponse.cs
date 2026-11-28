@@ -9,7 +9,6 @@ public class SkinResponse
     public string Rarity { get; set; } = "standard";
     public decimal Price { get; set; }
     public string Description { get; set; } = string.Empty;
-    public string Lore { get; set; } = string.Empty;
     public List<string> Features { get; set; } = new();
     public bool Owned { get; set; } = false;
     public string ImagePlaceholderText { get; set; } = string.Empty;

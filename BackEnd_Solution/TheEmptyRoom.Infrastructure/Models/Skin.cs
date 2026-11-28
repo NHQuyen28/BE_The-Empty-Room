@@ -29,9 +29,6 @@ public class Skin
     [BsonElement("description")]
     public string Description { get; set; } = string.Empty;
 
-    [BsonElement("lore")]
-    public string? Lore { get; set; }
-
     [BsonElement("imageUrl")]
     public string? ImageUrl { get; set; }
 
