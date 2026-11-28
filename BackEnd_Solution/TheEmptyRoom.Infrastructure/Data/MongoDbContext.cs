@@ -112,6 +112,17 @@ public class MongoDbContext
             Skins.Indexes.CreateOne(new CreateIndexModel<Skin>(
                 skinItemKeyIndex,
                 new CreateIndexOptions { Unique = true, Name = "ux_skins_item_key" }));
+
+            // Dọn các trường cũ không còn dùng trong collection Skins
+            Skins.UpdateMany(
+                Builders<Skin>.Filter.Or(
+                    Builders<Skin>.Filter.Exists("rarity", true),
+                    Builders<Skin>.Filter.Exists("features", true)
+                ),
+                Builders<Skin>.Update
+                    .Unset("rarity")
+                    .Unset("features")
+            );
         }
         catch (Exception ex)
         {
@@ -131,6 +142,19 @@ public class MongoDbContext
                 new CreateIndexModel<NewsPost>(newsStatusIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_status_pinned_createdat" }),
                 new CreateIndexModel<NewsPost>(newsCategoryIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_category" })
             });
+
+            // Dọn các trường cũ không còn dùng trong collection NewsPosts
+            NewsPosts.UpdateMany(
+                Builders<NewsPost>.Filter.Or(
+                    Builders<NewsPost>.Filter.Exists("readTime", true),
+                    Builders<NewsPost>.Filter.Exists("subtitle", true),
+                    Builders<NewsPost>.Filter.Exists("lastEditedBy", true)
+                ),
+                Builders<NewsPost>.Update
+                    .Unset("readTime")
+                    .Unset("subtitle")
+                    .Unset("lastEditedBy")
+            );
         }
         catch (Exception ex)
         {

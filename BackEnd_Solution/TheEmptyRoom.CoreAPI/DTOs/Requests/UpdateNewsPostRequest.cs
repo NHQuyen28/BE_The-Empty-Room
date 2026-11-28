@@ -3,11 +3,9 @@ namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
 public class UpdateNewsPostRequest
 {
     public string? Title { get; set; }
-    public string? Subtitle { get; set; }
     public string? Category { get; set; }
     public string? Author { get; set; }
     public string? AuthorRole { get; set; }
-    public string? ReadTime { get; set; }
     public string? Summary { get; set; }
     public string? BodyText { get; set; }
     public string? ImageUrl { get; set; }

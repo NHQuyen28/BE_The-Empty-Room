@@ -120,12 +120,10 @@ public class AdminStoreController : ControllerBase
             ItemKey = request.ItemKey.ToUpperInvariant(),
             Name = request.Name,
             Category = request.Category,
-            Rarity = request.Rarity.ToLowerInvariant(),
             Price = request.Price,
             Description = request.Description,
             ImageUrl = request.ImageUrl,
             ImagePlaceholderText = request.ImagePlaceholderText ?? $"[SKIN: {request.ItemKey}]",
-            Features = request.Features ?? new List<string>(),
             Status = request.Status.ToLowerInvariant(),
             SalesCount = 0,
             Revenue = 0,
@@ -151,12 +149,10 @@ public class AdminStoreController : ControllerBase
 
         if (!string.IsNullOrWhiteSpace(request.Name)) skin.Name = request.Name;
         if (!string.IsNullOrWhiteSpace(request.Category)) skin.Category = request.Category;
-        if (!string.IsNullOrWhiteSpace(request.Rarity)) skin.Rarity = request.Rarity.ToLowerInvariant();
         if (request.Price.HasValue) skin.Price = request.Price.Value;
         if (!string.IsNullOrWhiteSpace(request.Description)) skin.Description = request.Description;
         if (request.ImageUrl != null) skin.ImageUrl = request.ImageUrl;
         if (request.ImagePlaceholderText != null) skin.ImagePlaceholderText = request.ImagePlaceholderText;
-        if (request.Features != null) skin.Features = request.Features;
         if (!string.IsNullOrWhiteSpace(request.Status)) skin.Status = request.Status.ToLowerInvariant();
 
         skin.UpdatedAt = DateTime.UtcNow;
@@ -214,10 +210,8 @@ public class AdminStoreController : ControllerBase
             ItemKey = skin.ItemKey,
             Name = skin.Name,
             Category = skin.Category,
-            Rarity = skin.Rarity,
             Price = skin.Price,
             Description = skin.Description,
-            Features = skin.Features ?? new List<string>(),
             Owned = false,
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[SKIN: {skin.ItemKey}]",
             ImageUrl = skin.ImageUrl,

@@ -31,7 +31,7 @@ public class SkinsController : ControllerBase
 
     [HttpGet]
     [AllowAnonymous]
-    public async Task<IActionResult> GetActiveSkins([FromQuery] string? rarity)
+    public async Task<IActionResult> GetActiveSkins()
     {
         List<Skin> skins;
         if (_cache != null)
@@ -45,11 +45,6 @@ public class SkinsController : ControllerBase
         else
         {
             skins = await _skinRepository.GetActiveAsync();
-        }
-
-        if (!string.IsNullOrWhiteSpace(rarity) && !string.Equals(rarity, "all", StringComparison.OrdinalIgnoreCase))
-        {
-            skins = skins.Where(s => string.Equals(s.Rarity, rarity, StringComparison.OrdinalIgnoreCase)).ToList();
         }
 
         List<string> ownedKeys = new();
@@ -69,10 +64,8 @@ public class SkinsController : ControllerBase
             ItemKey = skin.ItemKey,
             Name = skin.Name,
             Category = skin.Category,
-            Rarity = skin.Rarity,
             Price = skin.Price,
             Description = skin.Description,
-            Features = skin.Features ?? new List<string>(),
             Owned = ownedKeys.Contains(skin.ItemKey),
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
             ImageUrl = skin.ImageUrl,
@@ -107,10 +100,8 @@ public class SkinsController : ControllerBase
             ItemKey = skin.ItemKey,
             Name = skin.Name,
             Category = skin.Category,
-            Rarity = skin.Rarity,
             Price = skin.Price,
             Description = skin.Description,
-            Features = skin.Features ?? new List<string>(),
             Owned = isOwned,
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
             ImageUrl = skin.ImageUrl,

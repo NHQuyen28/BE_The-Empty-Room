@@ -19,9 +19,6 @@ public class Skin
     [BsonElement("category")]
     public string Category { get; set; } = "outfit";
 
-    [BsonElement("rarity")]
-    public string Rarity { get; set; } = "standard";
-
     [BsonElement("price")]
     [BsonRepresentation(BsonType.Decimal128)]
     public decimal Price { get; set; }
@@ -34,9 +31,6 @@ public class Skin
 
     [BsonElement("imagePlaceholderText")]
     public string? ImagePlaceholderText { get; set; }
-
-    [BsonElement("features")]
-    public List<string> Features { get; set; } = new();
 
     [BsonElement("status")]
     public string Status { get; set; } = "active";

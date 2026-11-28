@@ -50,23 +50,18 @@ public class AdminNewsController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<NewsPostResponse>), StatusCodes.Status201Created)]
     public async Task<IActionResult> CreateNews([FromBody] CreateNewsPostRequest request)
     {
-        var adminUsername = User.FindFirstValue(ClaimTypes.Name) ?? "Admin";
-
         var post = new NewsPost
         {
             Title = request.Title,
-            Subtitle = request.Subtitle,
             Category = request.Category.ToLowerInvariant(),
             Author = !string.IsNullOrWhiteSpace(request.Author) ? request.Author : "Ban Quản Trị TER",
             AuthorRole = !string.IsNullOrWhiteSpace(request.AuthorRole) ? request.AuthorRole : "Admin",
-            ReadTime = !string.IsNullOrWhiteSpace(request.ReadTime) ? request.ReadTime : "3 PHÚT ĐỌC",
             Summary = request.Summary,
             BodyText = request.BodyText,
             ImageUrl = request.ImageUrl,
             Status = string.Equals(request.Status, "published", StringComparison.OrdinalIgnoreCase) ? "published" : "draft",
             Pinned = request.Pinned,
             ViewsCount = 0,
-            LastEditedBy = adminUsername,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
         };
@@ -86,14 +81,10 @@ public class AdminNewsController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"Bài viết với ID '{id}' không tồn tại."));
         }
 
-        var adminUsername = User.FindFirstValue(ClaimTypes.Name) ?? "Admin";
-
         if (!string.IsNullOrWhiteSpace(request.Title)) post.Title = request.Title;
-        if (request.Subtitle != null) post.Subtitle = request.Subtitle;
         if (!string.IsNullOrWhiteSpace(request.Category)) post.Category = request.Category.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(request.Author)) post.Author = request.Author;
         if (!string.IsNullOrWhiteSpace(request.AuthorRole)) post.AuthorRole = request.AuthorRole;
-        if (!string.IsNullOrWhiteSpace(request.ReadTime)) post.ReadTime = request.ReadTime;
         if (!string.IsNullOrWhiteSpace(request.Summary)) post.Summary = request.Summary;
         if (!string.IsNullOrWhiteSpace(request.BodyText)) post.BodyText = request.BodyText;
         if (request.ImageUrl != null) post.ImageUrl = request.ImageUrl;
@@ -101,7 +92,6 @@ public class AdminNewsController : ControllerBase
         if (request.Pinned.HasValue) post.Pinned = request.Pinned.Value;
 
         post.UpdatedAt = DateTime.UtcNow;
-        post.LastEditedBy = adminUsername;
 
         await _newsRepository.UpdateAsync(post);
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), "Bài viết đã được cập nhật thành công."));
@@ -174,21 +164,17 @@ public class AdminNewsController : ControllerBase
         {
             Id = post.Id ?? string.Empty,
             Title = post.Title,
-            Subtitle = post.Subtitle,
             Category = post.Category,
             Author = post.Author,
             AuthorRole = post.AuthorRole,
-            ReadTime = post.ReadTime,
             Summary = post.Summary,
             BodyText = post.BodyText,
             ImageUrl = post.ImageUrl,
             Status = post.Status,
             Pinned = post.Pinned,
             ViewsCount = post.ViewsCount,
-            LastEditedBy = post.LastEditedBy,
             CreatedAt = post.CreatedAt,
-            UpdatedAt = post.UpdatedAt,
-            Date = post.CreatedAt.ToString("yyyy-MM-dd")
+            UpdatedAt = post.UpdatedAt
         };
     }
 }

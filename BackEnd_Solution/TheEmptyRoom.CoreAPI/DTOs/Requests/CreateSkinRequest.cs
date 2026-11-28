@@ -13,9 +13,6 @@ public class CreateSkinRequest
 
     public string Category { get; set; } = "outfit";
 
-    [RegularExpression("^(standard|rare|epic|legendary|anomalous)$", ErrorMessage = "Độ hiếm không hợp lệ (standard, rare, epic, legendary, anomalous).")]
-    public string Rarity { get; set; } = "standard";
-
     [Range(0, 100000000, ErrorMessage = "Giá skin không hợp lệ.")]
     public decimal Price { get; set; }
 
@@ -24,6 +21,5 @@ public class CreateSkinRequest
 
     public string? ImageUrl { get; set; }
     public string? ImagePlaceholderText { get; set; }
-    public List<string>? Features { get; set; }
     public string Status { get; set; } = "active";
 }

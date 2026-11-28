@@ -13,9 +13,6 @@ public class NewsPost
     [BsonElement("title")]
     public string Title { get; set; } = string.Empty;
 
-    [BsonElement("subtitle")]
-    public string? Subtitle { get; set; }
-
     [BsonElement("category")]
     public string Category { get; set; } = "patch"; // patch, devlog, incident, community
 
@@ -24,9 +21,6 @@ public class NewsPost
 
     [BsonElement("authorRole")]
     public string AuthorRole { get; set; } = "Admin";
-
-    [BsonElement("readTime")]
-    public string ReadTime { get; set; } = "3 PHÚT ĐỌC";
 
     [BsonElement("summary")]
     public string Summary { get; set; } = string.Empty;
@@ -45,9 +39,6 @@ public class NewsPost
 
     [BsonElement("viewsCount")]
     public int ViewsCount { get; set; } = 0;
-
-    [BsonElement("lastEditedBy")]
-    public string? LastEditedBy { get; set; }
 
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
