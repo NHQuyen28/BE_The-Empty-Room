@@ -103,7 +103,7 @@ public class PayOSPaymentService : IPayOSPaymentService
         if (skin is null || skin.Status != "active")
             throw new InvalidOperationException($"Skin '{itemKey}' is not available for purchase.");
 
-        if (user.OwnedItemKeys != null && user.OwnedItemKeys.Contains(itemKey))
+        if (user.OwnedItemKeys != null && user.OwnedItemKeys.Contains(skin.ItemKey, StringComparer.OrdinalIgnoreCase))
             throw new InvalidOperationException($"Skin '{skin.Name}' has already been purchased.");
 
         var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 999);
