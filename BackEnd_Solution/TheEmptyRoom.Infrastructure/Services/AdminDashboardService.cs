@@ -65,17 +65,37 @@ public class AdminDashboardService : IAdminDashboardService
         };
     }
 
-    public async Task<DashboardChartsModel> GetChartsAsync()
+    public async Task<DashboardChartsModel> GetChartsAsync(int days = 7)
     {
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var allUsers = await _userRepository.GetAllAsync();
 
         var today = DateTime.UtcNow.Date;
+        DateTime startDate;
+
+        if (days > 0)
+        {
+            var clampedDays = Math.Min(days, 365);
+            startDate = today.AddDays(-(clampedDays - 1));
+        }
+        else
+        {
+            var dates = allPayments.Select(p => (p.PaidAt ?? p.CreatedAt).Date)
+                .Concat(allUsers.Select(u => u.CreatedAt.Date))
+                .Where(d => d <= today)
+                .ToList();
+
+            startDate = dates.Count > 0 ? dates.Min() : today.AddDays(-6);
+            if ((today - startDate).TotalDays > 364)
+            {
+                startDate = today.AddDays(-364);
+            }
+        }
+
         var dailyPoints = new List<DailyChartPointModel>();
 
-        for (int i = 6; i >= 0; i--)
+        for (var date = startDate; date <= today; date = date.AddDays(1))
         {
-            var date = today.AddDays(-i);
             var nextDate = date.AddDays(1);
             var dateStr = date.ToString("yyyy-MM-dd");
 

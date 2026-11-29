@@ -44,9 +44,9 @@ public class AdminDashboardController : ControllerBase
 
     [HttpGet("charts")]
     [ProducesResponseType(typeof(ApiResponse<DashboardChartsResponse>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetCharts()
+    public async Task<IActionResult> GetCharts([FromQuery] int days = 7)
     {
-        var model = await _dashboardService.GetChartsAsync();
+        var model = await _dashboardService.GetChartsAsync(days);
 
         var response = new DashboardChartsResponse
         {
