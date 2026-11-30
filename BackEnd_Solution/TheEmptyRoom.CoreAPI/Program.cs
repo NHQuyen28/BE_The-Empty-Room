@@ -151,7 +151,7 @@ app.UseAuthorization();
 app.MapControllers();
 
 // Endpoint kiểm tra sức khỏe hệ thống (Keep-alive / UptimeRobot)
-app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow }));
+app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow })).AllowAnonymous();
 
 // Tự động điều hướng từ trang chủ "/" sang "/swagger" để không bị lỗi 404 khi vào backend
 app.MapGet("/", () => Results.Redirect("/swagger"));
