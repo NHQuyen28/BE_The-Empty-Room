@@ -57,6 +57,12 @@ public class User
     [BsonElement("isEmailVerified")]
     public bool IsEmailVerified { get; set; } = false;
 
+    [BsonElement("isWebOnline")]
+    public bool IsWebOnline { get; set; } = false;
+
+    [BsonElement("isGameOnline")]
+    public bool IsGameOnline { get; set; } = false;
+
     [BsonElement("ownedItemKeys")]
     public List<string> OwnedItemKeys { get; set; } = new();
 

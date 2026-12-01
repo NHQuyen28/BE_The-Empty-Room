@@ -15,4 +15,9 @@ public class VerifyOtpRequest
     /// Purpose of verification: "register" (default) or "reset_password"
     /// </summary>
     public string? Purpose { get; set; } = "register";
+
+    /// <summary>
+    /// Login platform when activating account: "web" (default) or "game".
+    /// </summary>
+    public string? Platform { get; set; } = "web";
 }

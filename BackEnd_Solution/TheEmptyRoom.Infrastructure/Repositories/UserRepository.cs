@@ -101,6 +101,38 @@ public class UserRepository : IUserRepository
         await _context.Users.ReplaceOneAsync(u => u.Id == user.Id, user);
     }
 
+    public async Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin)
+    {
+        var normalized = LoginPlatform.Normalize(platform);
+        var idFilter = Builders<User>.Filter.Eq(u => u.Id, userId);
+
+        FilterDefinition<User> notOnlineFilter = normalized == LoginPlatform.Game
+            ? Builders<User>.Filter.Ne(u => u.IsGameOnline, true)
+            : Builders<User>.Filter.Ne(u => u.IsWebOnline, true);
+
+        UpdateDefinition<User> update = normalized == LoginPlatform.Game
+            ? Builders<User>.Update.Set(u => u.IsGameOnline, true).Set(u => u.LastLogin, lastLogin)
+            : Builders<User>.Update.Set(u => u.IsWebOnline, true).Set(u => u.LastLogin, lastLogin);
+
+        var result = await _context.Users.UpdateOneAsync(
+            Builders<User>.Filter.And(idFilter, notOnlineFilter),
+            update);
+
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task SetOfflineAsync(string userId, string platform)
+    {
+        var normalized = LoginPlatform.Normalize(platform);
+        var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
+
+        UpdateDefinition<User> update = normalized == LoginPlatform.Game
+            ? Builders<User>.Update.Set(u => u.IsGameOnline, false)
+            : Builders<User>.Update.Set(u => u.IsWebOnline, false);
+
+        await _context.Users.UpdateOneAsync(filter, update);
+    }
+
     public async Task DeleteAsync(string id)
     {
         await _context.Users.DeleteOneAsync(u => u.Id == id);

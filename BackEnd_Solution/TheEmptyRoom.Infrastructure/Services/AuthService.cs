@@ -180,8 +180,9 @@ public class AuthService : IAuthService
         return createdUser;
     }
 
-    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password)
+    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password, string? platform = null)
     {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
         var trimmedIdentifier = usernameOrEmail.Trim();
         var user = await _userRepository.GetByUsernameOrEmailAsync(trimmedIdentifier);
 
@@ -227,12 +228,28 @@ public class AuthService : IAuthService
             throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
-        // Update last login
-        user.LastLogin = DateTime.UtcNow;
-        await _userRepository.UpdateAsync(user);
+        // Atomically check and set online flag for the requested platform
+        var now = DateTime.UtcNow;
+        var acquired = await _userRepository.TrySetOnlineAsync(user.Id!, normalizedPlatform, now);
+        if (!acquired)
+        {
+            throw new AccountAlreadyOnlineException(normalizedPlatform);
+        }
 
-        var token = _jwtTokenGenerator.GenerateToken(user);
+        user.LastLogin = now;
+        if (normalizedPlatform == LoginPlatform.Game)
+            user.IsGameOnline = true;
+        else
+            user.IsWebOnline = true;
+
+        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);
         return (user, token);
+    }
+
+    public async Task LogoutAsync(string userId, string? platform = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        await _userRepository.SetOfflineAsync(userId, normalizedPlatform);
     }
 
     public async Task GenerateAndSendOtpAsync(string email)
@@ -264,8 +281,9 @@ public class AuthService : IAuthService
         return await ValidateOtpBooleanAsync(user.Id!, OtpPurpose.ResetPassword, otp, deleteOnSuccess: false);
     }
 
-    public async Task<(User? User, string? Token, string? ResetToken)> ProcessVerifyOtpAsync(string email, string otpCode, string? purpose)
+    public async Task<(User? User, string? Token, string? ResetToken)> ProcessVerifyOtpAsync(string email, string otpCode, string? purpose, string? platform = null)
     {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
         var trimmedEmail = email.Trim().ToLowerInvariant();
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null)
@@ -312,9 +330,13 @@ public class AuthService : IAuthService
             user.IsEmailVerified = true;
             user.Status = "ACTIVE";
             user.LastLogin = DateTime.UtcNow;
+            if (normalizedPlatform == LoginPlatform.Game)
+                user.IsGameOnline = true;
+            else
+                user.IsWebOnline = true;
             await _userRepository.UpdateAsync(user);
 
-            var token = _jwtTokenGenerator.GenerateToken(user);
+            var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);
             return (user, token, null);
         }
     }

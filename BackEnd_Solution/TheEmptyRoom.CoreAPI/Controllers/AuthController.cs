@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
@@ -63,8 +65,10 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     [EnableRateLimiting("auth-limiter")]
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(object), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
         if (!ModelState.IsValid)
@@ -78,7 +82,7 @@ public class AuthController : ControllerBase
 
         try
         {
-            var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password);
+            var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password, request.Platform);
 
             var userResponse = new UserResponse
             {
@@ -89,6 +93,8 @@ public class AuthController : ControllerBase
                 Bio = user.Bio,
                 Role = user.Role,
                 Status = user.Status,
+                IsWebOnline = user.IsWebOnline,
+                IsGameOnline = user.IsGameOnline,
                 OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
                 TotalSpent = user.TotalSpent,
                 OrderCount = user.OrderCount,
@@ -111,6 +117,19 @@ public class AuthController : ControllerBase
             };
 
             return Ok(ApiResponse<AuthResponse>.Ok(response, "Login successful."));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (AccountAlreadyOnlineException ex)
+        {
+            return StatusCode(StatusCodes.Status409Conflict, new
+            {
+                success = false,
+                message = ex.Message,
+                platform = ex.Platform
+            });
         }
         catch (UserBannedException ex)
         {
@@ -168,7 +187,7 @@ public class AuthController : ControllerBase
         try
         {
             var purpose = string.IsNullOrWhiteSpace(request.Purpose) ? "register" : request.Purpose.Trim();
-            var result = await _authService.ProcessVerifyOtpAsync(request.Email, request.OTPCode, purpose);
+            var result = await _authService.ProcessVerifyOtpAsync(request.Email, request.OTPCode, purpose, request.Platform);
 
             if (string.Equals(purpose, "reset_password", StringComparison.OrdinalIgnoreCase))
             {
@@ -199,6 +218,8 @@ public class AuthController : ControllerBase
                     Bio = result.User.Bio,
                     Role = result.User.Role,
                     Status = result.User.Status,
+                    IsWebOnline = result.User.IsWebOnline,
+                    IsGameOnline = result.User.IsGameOnline,
                     OwnedItemKeys = result.User.OwnedItemKeys ?? new List<string>(),
                     TotalSpent = result.User.TotalSpent,
                     OrderCount = result.User.OrderCount,
@@ -215,6 +236,10 @@ public class AuthController : ControllerBase
                 }, "Account verified successfully! Welcome to The Empty Room."));
             }
         }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(ApiResponse<object>.Fail(ex.Message));
@@ -224,6 +249,43 @@ public class AuthController : ControllerBase
             _logger.LogError(ex, "Unexpected error in VerifyOtp.");
             return StatusCode(StatusCodes.Status500InternalServerError,
                 ApiResponse<object>.Fail("An unexpected error occurred during OTP verification."));
+        }
+    }
+
+    /// <summary>
+    /// Log out the current user from the specified platform ("web" or "game"), clearing the online flag.
+    /// </summary>
+    [Authorize]
+    [HttpPost("logout")]
+    [ProducesResponseType(typeof(ApiResponse<string?>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Logout([FromBody] LogoutRequest? request = null)
+    {
+        var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId))
+        {
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+        }
+
+        var platform = !string.IsNullOrWhiteSpace(request?.Platform)
+            ? request.Platform
+            : User.FindFirstValue("platform");
+
+        try
+        {
+            await _authService.LogoutAsync(currentUserId, platform);
+            return Ok(ApiResponse<string?>.Ok(null, "Logged out successfully."));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in Logout.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during logout."));
         }
     }
 

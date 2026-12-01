@@ -235,6 +235,8 @@ public class AdminUsersController : ControllerBase
             Bio = user.Bio,
             Role = user.Role,
             Status = user.Status,
+            IsWebOnline = user.IsWebOnline,
+            IsGameOnline = user.IsGameOnline,
             OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
             TotalSpent = user.TotalSpent,
             OrderCount = user.OrderCount,

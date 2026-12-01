@@ -16,8 +16,9 @@ public class JwtTokenGenerator
         _jwtSettings = jwtSettings.Value;
     }
 
-    public string GenerateToken(User user)
+    public string GenerateToken(User user, string platform = LoginPlatform.Web)
     {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.SecretKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
@@ -27,6 +28,7 @@ public class JwtTokenGenerator
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Role, string.IsNullOrWhiteSpace(user.Role) ? "user" : user.Role),
+            new("platform", normalizedPlatform),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
