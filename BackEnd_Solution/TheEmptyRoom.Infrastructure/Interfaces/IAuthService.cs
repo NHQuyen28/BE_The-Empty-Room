@@ -7,6 +7,7 @@ public interface IAuthService
     Task<User> RegisterAsync(string username, string email, string password);
     Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password, string? platform = null);
     Task LogoutAsync(string userId, string? platform = null);
+    Task HeartbeatAsync(string userId, string? platform = null);
     Task GenerateAndSendOtpAsync(string email);
     Task<bool> VerifyOtpAsync(string email, string otp);
     Task ResetPasswordAsync(string email, string otpOrToken, string newPassword);

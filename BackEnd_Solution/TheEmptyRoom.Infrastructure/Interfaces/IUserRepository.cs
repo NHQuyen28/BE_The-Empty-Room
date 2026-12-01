@@ -16,6 +16,7 @@ public interface IUserRepository
     Task UpdateAsync(User user);
     Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin);
     Task SetOfflineAsync(string userId, string platform);
+    Task UpdateGameHeartbeatAsync(string userId, DateTime timestamp);
     Task DeleteAsync(string id);
     Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0);
     Task<bool> HasItemAsync(string userId, string itemKey);

@@ -63,6 +63,10 @@ public class User
     [BsonElement("isGameOnline")]
     public bool IsGameOnline { get; set; } = false;
 
+    [BsonElement("gameLastSeenAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? GameLastSeenAt { get; set; }
+
     [BsonElement("ownedItemKeys")]
     public List<string> OwnedItemKeys { get; set; } = new();
 

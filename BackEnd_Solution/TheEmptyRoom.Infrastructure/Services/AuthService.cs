@@ -252,6 +252,15 @@ public class AuthService : IAuthService
         await _userRepository.SetOfflineAsync(userId, normalizedPlatform);
     }
 
+    public async Task HeartbeatAsync(string userId, string? platform = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        if (normalizedPlatform == LoginPlatform.Game)
+        {
+            await _userRepository.UpdateGameHeartbeatAsync(userId, DateTime.UtcNow);
+        }
+    }
+
     public async Task GenerateAndSendOtpAsync(string email)
     {
         var trimmedEmail = email.Trim().ToLowerInvariant();
@@ -331,9 +340,14 @@ public class AuthService : IAuthService
             user.Status = "ACTIVE";
             user.LastLogin = DateTime.UtcNow;
             if (normalizedPlatform == LoginPlatform.Game)
+            {
                 user.IsGameOnline = true;
+                user.GameLastSeenAt = user.LastLogin;
+            }
             else
+            {
                 user.IsWebOnline = true;
+            }
             await _userRepository.UpdateAsync(user);
 
             var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);

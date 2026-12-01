@@ -290,6 +290,43 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
+    /// Refresh the online heartbeat timestamp for the current game session.
+    /// </summary>
+    [Authorize]
+    [HttpPost("heartbeat")]
+    [ProducesResponseType(typeof(ApiResponse<string?>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Heartbeat([FromBody] LogoutRequest? request = null)
+    {
+        var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(currentUserId))
+        {
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+        }
+
+        var platform = !string.IsNullOrWhiteSpace(request?.Platform)
+            ? request.Platform
+            : User.FindFirstValue("platform");
+
+        try
+        {
+            await _authService.HeartbeatAsync(currentUserId, platform);
+            return Ok(ApiResponse<string?>.Ok(null, "Heartbeat updated."));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in Heartbeat.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during heartbeat."));
+        }
+    }
+
+    /// <summary>
     /// Legacy/Direct Email Verification endpoint.
     /// </summary>
     [HttpPost("verify-email")]
