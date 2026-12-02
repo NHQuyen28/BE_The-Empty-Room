@@ -38,6 +38,10 @@ public static class ServiceCollectionExtensions
             configuration.GetSection(GeminiSettings.SectionName));
         services.AddHttpClient<IPangeaAiService, PangeaAiService>();
 
+        // Cloudinary Image Storage Configuration
+        services.Configure<CloudinarySettings>(
+            configuration.GetSection(CloudinarySettings.SectionName));
+
         // Repositories & Services
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
