@@ -19,4 +19,5 @@ public interface IAuthService
 
     Task<User> UpdateProfileAsync(string userId, string? displayName, string? bio);
     Task ChangePasswordAsync(string userId, string currentPassword, string newPassword);
+    Task<(User User, string Token)> IssueWebSessionAsync(string userId);
 }

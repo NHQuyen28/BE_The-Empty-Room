@@ -507,4 +507,38 @@ public class AuthService : IAuthService
         user.Password = PasswordHasher.HashPassword(newPassword);
         await _userRepository.UpdateAsync(user);
     }
+
+    public async Task<(User User, string Token)> IssueWebSessionAsync(string userId)
+    {
+        var user = await _userRepository.GetByIdAsync(userId);
+        if (user == null)
+        {
+            throw new UnauthorizedAccessException("User not found.");
+        }
+
+        if (string.Equals(user.Status, "BANNED", StringComparison.OrdinalIgnoreCase))
+        {
+            var durationText = user.BanInfo?.DurationText ?? "Tạm thời";
+            var reason = user.BanInfo?.Reason ?? "Vi phạm quy định hệ thống";
+            throw new UserBannedException(user.BanInfo, $"Tài khoản của bạn đã bị khóa ({durationText}). Lý do: {reason}.");
+        }
+
+        if (!user.IsEmailVerified)
+        {
+            throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt.");
+        }
+
+        // Mark web platform online if not already set; do not reject an existing web session
+        // because this is an explicit SSO handoff from the user's authenticated game client.
+        var now = DateTime.UtcNow;
+        await _userRepository.TrySetOnlineAsync(user.Id!, LoginPlatform.Web, now);
+
+        user.LastLogin = now;
+        user.IsWebOnline = true;
+
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
+        var token = _jwtTokenGenerator.GenerateToken(user, LoginPlatform.Web);
+        return (user, token);
+    }
 }
