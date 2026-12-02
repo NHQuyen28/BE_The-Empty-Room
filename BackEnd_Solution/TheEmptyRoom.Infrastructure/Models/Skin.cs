@@ -3,6 +3,11 @@ using MongoDB.Bson.Serialization.Attributes;
 
 namespace TheEmptyRoom.Infrastructure.Models;
 
+public static class DefaultSkins
+{
+    public const string DefaultCharacterId = "kane";
+}
+
 [BsonIgnoreExtraElements]
 public class Skin
 {
@@ -28,6 +33,9 @@ public class Skin
 
     [BsonElement("imageUrl")]
     public string? ImageUrl { get; set; }
+
+    [BsonElement("imageUrls")]
+    public List<string> ImageUrls { get; set; } = new();
 
     [BsonElement("imagePlaceholderText")]
     public string? ImagePlaceholderText { get; set; }

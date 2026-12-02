@@ -44,6 +44,8 @@ public class UsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail("User not found."));
         }
 
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
         var response = new UserResponse
         {
             Id = user.Id ?? string.Empty,

@@ -144,7 +144,7 @@ public class AuthService : IAuthService
             Role = "user",
             Status = "PENDING",
             IsEmailVerified = false,
-            OwnedItemKeys = new List<string>(),
+            OwnedItemKeys = new List<string> { DefaultSkins.DefaultCharacterId },
             TotalSpent = 0,
             OrderCount = 0,
             CreatedAt = DateTime.UtcNow
@@ -241,6 +241,8 @@ public class AuthService : IAuthService
             user.IsGameOnline = true;
         else
             user.IsWebOnline = true;
+
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
 
         var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);
         return (user, token);
@@ -347,6 +349,11 @@ public class AuthService : IAuthService
             else
             {
                 user.IsWebOnline = true;
+            }
+            user.OwnedItemKeys ??= new List<string>();
+            if (!user.OwnedItemKeys.Any(k => string.Equals(k, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase)))
+            {
+                user.OwnedItemKeys.Add(DefaultSkins.DefaultCharacterId);
             }
             await _userRepository.UpdateAsync(user);
 

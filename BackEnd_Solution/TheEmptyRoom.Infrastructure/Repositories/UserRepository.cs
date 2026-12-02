@@ -168,9 +168,10 @@ public class UserRepository : IUserRepository
 
     public async Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0)
     {
+        var normalizedKey = itemKey.Trim().ToLowerInvariant();
         var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
         var update = Builders<User>.Update
-            .AddToSet(u => u.OwnedItemKeys, itemKey)
+            .AddToSet(u => u.OwnedItemKeys, normalizedKey)
             .Inc(u => u.TotalSpent, spentAmount)
             .Inc(u => u.OrderCount, 1);
 
@@ -180,12 +181,69 @@ public class UserRepository : IUserRepository
 
     public async Task<bool> HasItemAsync(string userId, string itemKey)
     {
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(itemKey))
+            return false;
+
+        var regex = ExactCaseInsensitiveRegex(itemKey);
         var filter = Builders<User>.Filter.And(
             Builders<User>.Filter.Eq(u => u.Id, userId),
-            Builders<User>.Filter.AnyEq(u => u.OwnedItemKeys, itemKey)
+            Builders<User>.Filter.Regex("ownedItemKeys", regex)
         );
 
         return await _context.Users.Find(filter).AnyAsync();
+    }
+
+    public async Task<long> EnsureDefaultSkinForAllUsersAsync(string defaultItemKey = DefaultSkins.DefaultCharacterId)
+    {
+        var normalizedKey = defaultItemKey.Trim().ToLowerInvariant();
+        var regex = ExactCaseInsensitiveRegex(normalizedKey);
+
+        // Khởi tạo ownedItemKeys = [defaultItemKey] nếu field bị null hoặc chưa tồn tại
+        var nullOrMissingFilter = Builders<User>.Filter.Or(
+            Builders<User>.Filter.Exists("ownedItemKeys", false),
+            Builders<User>.Filter.Eq("ownedItemKeys", BsonNull.Value)
+        );
+        var initResult = await _context.Users.UpdateManyAsync(
+            nullOrMissingFilter,
+            Builders<User>.Update.Set(u => u.OwnedItemKeys, new List<string> { normalizedKey })
+        );
+
+        // Thêm defaultItemKey vào các document đã có mảng nhưng chưa chứa defaultItemKey (case-insensitive)
+        var missingKeyFilter = Builders<User>.Filter.Not(
+            Builders<User>.Filter.Regex("ownedItemKeys", regex)
+        );
+        var addResult = await _context.Users.UpdateManyAsync(
+            missingKeyFilter,
+            Builders<User>.Update.AddToSet(u => u.OwnedItemKeys, normalizedKey)
+        );
+
+        return initResult.ModifiedCount + addResult.ModifiedCount;
+    }
+
+    public async Task<bool> EnsureUserHasDefaultSkinAsync(User user, string defaultItemKey = DefaultSkins.DefaultCharacterId)
+    {
+        if (user == null) return false;
+
+        var normalizedKey = defaultItemKey.Trim().ToLowerInvariant();
+        user.OwnedItemKeys ??= new List<string>();
+
+        if (user.OwnedItemKeys.Any(k => string.Equals(k, normalizedKey, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        user.OwnedItemKeys.Add(normalizedKey);
+
+        if (!string.IsNullOrWhiteSpace(user.Id))
+        {
+            var filter = Builders<User>.Filter.Eq(u => u.Id, user.Id);
+            await _context.Users.UpdateOneAsync(
+                filter,
+                Builders<User>.Update.AddToSet(u => u.OwnedItemKeys, normalizedKey)
+            );
+        }
+
+        return true;
     }
 
     public async Task<(List<User> Items, long TotalCount)> GetUsersAsync(int page, int limit, string? search = null, string? status = null)

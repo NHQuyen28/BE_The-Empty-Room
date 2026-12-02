@@ -14,7 +14,7 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/paid-items")]
 public class SkinsController : ControllerBase
 {
-    private const string ActiveSkinsCacheKey = "ter_active_skins";
+    public const string ActiveSkinsCacheKey = "ter_active_skins";
     private readonly ISkinRepository _skinRepository;
     private readonly IUserRepository _userRepository;
     private readonly IMemoryCache? _cache;
@@ -52,25 +52,17 @@ public class SkinsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(userId))
         {
             var user = await _userRepository.GetByIdAsync(userId);
-            if (user?.OwnedItemKeys != null)
+            if (user != null)
             {
-                ownedKeys = user.OwnedItemKeys;
+                await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+                ownedKeys = user.OwnedItemKeys ?? new List<string>();
             }
         }
 
-        var response = skins.Select(skin => new SkinResponse
-        {
-            Id = skin.Id ?? string.Empty,
-            ItemKey = skin.ItemKey,
-            Name = skin.Name,
-            Category = skin.Category,
-            Price = skin.Price,
-            Description = skin.Description,
-            Owned = ownedKeys.Contains(skin.ItemKey),
-            ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
-            ImageUrl = skin.ImageUrl,
-            Status = skin.Status
-        }).ToList();
+        var response = skins.Select(skin => MapToSkinResponse(
+            skin,
+            ownedKeys.Any(k => string.Equals(k, skin.ItemKey, StringComparison.OrdinalIgnoreCase))
+        )).ToList();
 
         return Ok(ApiResponse<List<SkinResponse>>.Ok(response, "Skins retrieved successfully."));
     }
@@ -88,13 +80,35 @@ public class SkinsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(userId))
         {
             var user = await _userRepository.GetByIdAsync(userId);
-            if (user?.OwnedItemKeys != null && user.OwnedItemKeys.Contains(skin.ItemKey))
+            if (user != null)
             {
-                isOwned = true;
+                await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+                if (user.OwnedItemKeys != null &&
+                    user.OwnedItemKeys.Any(k => string.Equals(k, skin.ItemKey, StringComparison.OrdinalIgnoreCase)))
+                {
+                    isOwned = true;
+                }
             }
         }
 
-        var response = new SkinResponse
+        var response = MapToSkinResponse(skin, isOwned);
+
+        return Ok(ApiResponse<SkinResponse>.Ok(response, "Skin details retrieved."));
+    }
+
+    internal static SkinResponse MapToSkinResponse(Skin skin, bool owned)
+    {
+        var imageUrls = (skin.ImageUrls ?? new List<string>())
+            .Where(u => !string.IsNullOrWhiteSpace(u))
+            .Select(u => u.Trim())
+            .ToList();
+
+        if (imageUrls.Count == 0 && !string.IsNullOrWhiteSpace(skin.ImageUrl))
+        {
+            imageUrls.Add(skin.ImageUrl.Trim());
+        }
+
+        return new SkinResponse
         {
             Id = skin.Id ?? string.Empty,
             ItemKey = skin.ItemKey,
@@ -102,12 +116,11 @@ public class SkinsController : ControllerBase
             Category = skin.Category,
             Price = skin.Price,
             Description = skin.Description,
-            Owned = isOwned,
+            Owned = owned,
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
-            ImageUrl = skin.ImageUrl,
+            ImageUrl = imageUrls.FirstOrDefault() ?? skin.ImageUrl,
+            ImageUrls = imageUrls,
             Status = skin.Status
         };
-
-        return Ok(ApiResponse<SkinResponse>.Ok(response, "Skin details retrieved."));
     }
 }

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Data;
@@ -42,10 +43,18 @@ public class SkinRepository : ISkinRepository
         return await GetByKeyAsync(id);
     }
 
+    private static BsonRegularExpression ExactCaseInsensitiveRegex(string value)
+    {
+        return new BsonRegularExpression($"^{Regex.Escape(value.Trim())}$", "i");
+    }
+
     public async Task<Skin?> GetByKeyAsync(string itemKey)
     {
+        if (string.IsNullOrWhiteSpace(itemKey)) return null;
+
+        var filter = Builders<Skin>.Filter.Regex(s => s.ItemKey, ExactCaseInsensitiveRegex(itemKey));
         return await _context.Skins
-            .Find(s => s.ItemKey == itemKey)
+            .Find(filter)
             .FirstOrDefaultAsync();
     }
 
@@ -68,7 +77,7 @@ public class SkinRepository : ISkinRepository
 
     public async Task IncrementSalesAsync(string itemKey, decimal amount)
     {
-        var filter = Builders<Skin>.Filter.Eq(s => s.ItemKey, itemKey);
+        var filter = Builders<Skin>.Filter.Regex(s => s.ItemKey, ExactCaseInsensitiveRegex(itemKey));
         var update = Builders<Skin>.Update
             .Inc(s => s.SalesCount, 1)
             .Inc(s => s.Revenue, amount)

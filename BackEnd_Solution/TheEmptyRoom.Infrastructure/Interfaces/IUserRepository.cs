@@ -20,6 +20,8 @@ public interface IUserRepository
     Task DeleteAsync(string id);
     Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0);
     Task<bool> HasItemAsync(string userId, string itemKey);
+    Task<long> EnsureDefaultSkinForAllUsersAsync(string defaultItemKey = DefaultSkins.DefaultCharacterId);
+    Task<bool> EnsureUserHasDefaultSkinAsync(User user, string defaultItemKey = DefaultSkins.DefaultCharacterId);
     Task<(List<User> Items, long TotalCount)> GetUsersAsync(int page, int limit, string? search = null, string? status = null);
     Task<long> GetTotalUsersCountAsync();
     Task<long> GetPayingUsersCountAsync();

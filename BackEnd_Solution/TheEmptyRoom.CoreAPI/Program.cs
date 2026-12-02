@@ -156,6 +156,11 @@ app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", timestamp = Da
 // Tự động điều hướng từ trang chủ "/" sang "/swagger" để không bị lỗi 404 khi vào backend
 app.MapGet("/", () => Results.Redirect("/swagger"));
 
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    _ = BackfillDefaultSkinForUsersAsync(app.Services);
+});
+
 var payOSSettings = builder.Configuration.GetSection("PayOS").Get<TheEmptyRoom.Infrastructure.Data.PayOSSettings>();
 if (payOSSettings?.IsConfigured == true && !string.IsNullOrWhiteSpace(payOSSettings.WebhookUrl))
 {
@@ -166,6 +171,24 @@ if (payOSSettings?.IsConfigured == true && !string.IsNullOrWhiteSpace(payOSSetti
 }
 
 app.Run();
+
+static async Task BackfillDefaultSkinForUsersAsync(IServiceProvider services)
+{
+    try
+    {
+        using var scope = services.CreateScope();
+        var userRepo = scope.ServiceProvider.GetRequiredService<TheEmptyRoom.Infrastructure.Interfaces.IUserRepository>();
+        var updatedCount = await userRepo.EnsureDefaultSkinForAllUsersAsync();
+        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("DefaultSkinBackfill");
+        logger.LogInformation("Default skin '{DefaultSkin}' backfill completed. Updated {Count} users.",
+            TheEmptyRoom.Infrastructure.Models.DefaultSkins.DefaultCharacterId, updatedCount);
+    }
+    catch (Exception ex)
+    {
+        var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("DefaultSkinBackfill");
+        logger.LogWarning(ex, "Default skin backfill failed during startup.");
+    }
+}
 
 static async Task RegisterPayOSWebhookAsync(IServiceProvider services, string webhookUrl)
 {

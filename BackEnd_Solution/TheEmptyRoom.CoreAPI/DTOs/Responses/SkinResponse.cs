@@ -11,5 +11,6 @@ public class SkinResponse
     public bool Owned { get; set; } = false;
     public string ImagePlaceholderText { get; set; } = string.Empty;
     public string? ImageUrl { get; set; }
+    public List<string> ImageUrls { get; set; } = new();
     public string Status { get; set; } = "active";
 }
