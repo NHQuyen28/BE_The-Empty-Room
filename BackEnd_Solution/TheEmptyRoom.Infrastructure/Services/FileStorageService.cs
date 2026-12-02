@@ -23,7 +23,7 @@ public class FileStorageService : IFileStorageService
     {
         ".png", ".jpg", ".jpeg", ".webp"
     };
-    private const long MaxFileSizeInBytes = 5 * 1024 * 1024; // 5 MB
+    private const long MaxFileSizeInBytes = 10 * 1024 * 1024; // 10 MB
 
     public FileStorageService(
         IWebHostEnvironment environment,
@@ -76,7 +76,7 @@ public class FileStorageService : IFileStorageService
 
         if (file.Length > MaxFileSizeInBytes)
         {
-            throw new ArgumentException("Dung lượng tệp vượt quá giới hạn cho phép (tối đa 5MB).");
+            throw new ArgumentException("Dung lượng tệp vượt quá giới hạn cho phép (tối đa 10MB).");
         }
 
         var extension = Path.GetExtension(file.FileName);
