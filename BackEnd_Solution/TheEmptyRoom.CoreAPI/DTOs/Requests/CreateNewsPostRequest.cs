@@ -8,7 +8,7 @@ public class CreateNewsPostRequest
     public string Title { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Thể loại bài viết là bắt buộc.")]
-    [RegularExpression("^(patch|devlog|incident|community)$", ErrorMessage = "Thể loại không hợp lệ (patch, devlog, incident, community).")]
+    [RegularExpression("^(patch|devlog)$", ErrorMessage = "Thể loại không hợp lệ (patch, devlog).")]
     public string Category { get; set; } = "patch";
 
     public string? Author { get; set; }

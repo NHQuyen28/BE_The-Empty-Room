@@ -14,7 +14,7 @@ public class NewsPost
     public string Title { get; set; } = string.Empty;
 
     [BsonElement("category")]
-    public string Category { get; set; } = "patch"; // patch, devlog, incident, community
+    public string Category { get; set; } = "patch"; // patch, devlog
 
     [BsonElement("author")]
     public string Author { get; set; } = "Ban Quản Trị TER";

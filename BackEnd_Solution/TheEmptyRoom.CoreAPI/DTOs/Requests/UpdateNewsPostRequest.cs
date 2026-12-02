@@ -1,8 +1,12 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
 
 public class UpdateNewsPostRequest
 {
     public string? Title { get; set; }
+
+    [RegularExpression("^(patch|devlog)$", ErrorMessage = "Thể loại không hợp lệ (patch, devlog).")]
     public string? Category { get; set; }
     public string? Author { get; set; }
     public string? AuthorRole { get; set; }
