@@ -48,7 +48,7 @@ public class UploadController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<ImageUploadResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> UploadSkinImage(
-        [FromForm] IFormFile file,
+        IFormFile file,
         [FromForm] string? skinId = null,
         [FromQuery(Name = "skinId")] string? skinIdQuery = null)
     {
