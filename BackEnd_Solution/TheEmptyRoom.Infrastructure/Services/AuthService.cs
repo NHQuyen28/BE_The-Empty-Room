@@ -228,9 +228,10 @@ public class AuthService : IAuthService
             throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
-        // Atomically check and set online flag for the requested platform
+        // Atomically check and set online flag + active session ID for the requested platform
         var now = DateTime.UtcNow;
-        var acquired = await _userRepository.TrySetOnlineAsync(user.Id!, normalizedPlatform, now);
+        var sessionId = Guid.NewGuid().ToString();
+        var acquired = await _userRepository.TrySetOnlineAsync(user.Id!, normalizedPlatform, now, sessionId);
         if (!acquired)
         {
             throw new AccountAlreadyOnlineException(normalizedPlatform);
@@ -238,29 +239,34 @@ public class AuthService : IAuthService
 
         user.LastLogin = now;
         if (normalizedPlatform == LoginPlatform.Game)
+        {
             user.IsGameOnline = true;
+            user.GameLastSeenAt = now;
+            user.ActiveGameSessionId = sessionId;
+        }
         else
+        {
             user.IsWebOnline = true;
+            user.WebLastSeenAt = now;
+            user.ActiveWebSessionId = sessionId;
+        }
 
         await _userRepository.EnsureUserHasDefaultSkinAsync(user);
 
-        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);
+        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
         return (user, token);
     }
 
-    public async Task LogoutAsync(string userId, string? platform = null)
+    public async Task LogoutAsync(string userId, string? platform = null, string? sessionId = null)
     {
         var normalizedPlatform = LoginPlatform.Normalize(platform);
-        await _userRepository.SetOfflineAsync(userId, normalizedPlatform);
+        await _userRepository.SetOfflineAsync(userId, normalizedPlatform, sessionId);
     }
 
-    public async Task HeartbeatAsync(string userId, string? platform = null)
+    public async Task<bool> HeartbeatAsync(string userId, string? platform = null, string? sessionId = null)
     {
         var normalizedPlatform = LoginPlatform.Normalize(platform);
-        if (normalizedPlatform == LoginPlatform.Game)
-        {
-            await _userRepository.UpdateGameHeartbeatAsync(userId, DateTime.UtcNow);
-        }
+        return await _userRepository.UpdateHeartbeatAsync(userId, normalizedPlatform, sessionId, DateTime.UtcNow);
     }
 
     public async Task GenerateAndSendOtpAsync(string email)
@@ -341,14 +347,18 @@ public class AuthService : IAuthService
             user.IsEmailVerified = true;
             user.Status = "ACTIVE";
             user.LastLogin = DateTime.UtcNow;
+            var sessionId = Guid.NewGuid().ToString();
             if (normalizedPlatform == LoginPlatform.Game)
             {
                 user.IsGameOnline = true;
                 user.GameLastSeenAt = user.LastLogin;
+                user.ActiveGameSessionId = sessionId;
             }
             else
             {
                 user.IsWebOnline = true;
+                user.WebLastSeenAt = user.LastLogin;
+                user.ActiveWebSessionId = sessionId;
             }
             user.OwnedItemKeys ??= new List<string>();
             if (!user.OwnedItemKeys.Any(k => string.Equals(k, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase)))
@@ -357,7 +367,7 @@ public class AuthService : IAuthService
             }
             await _userRepository.UpdateAsync(user);
 
-            var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform);
+            var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
             return (user, token, null);
         }
     }
@@ -528,17 +538,19 @@ public class AuthService : IAuthService
             throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt.");
         }
 
-        // Mark web platform online if not already set; do not reject an existing web session
-        // because this is an explicit SSO handoff from the user's authenticated game client.
+        // Replace any existing web session because this is an explicit SSO handoff from the authenticated game client.
         var now = DateTime.UtcNow;
-        await _userRepository.TrySetOnlineAsync(user.Id!, LoginPlatform.Web, now);
+        var sessionId = Guid.NewGuid().ToString();
+        await _userRepository.ForceSetOnlineAsync(user.Id!, LoginPlatform.Web, now, sessionId);
 
         user.LastLogin = now;
         user.IsWebOnline = true;
+        user.WebLastSeenAt = now;
+        user.ActiveWebSessionId = sessionId;
 
         await _userRepository.EnsureUserHasDefaultSkinAsync(user);
 
-        var token = _jwtTokenGenerator.GenerateToken(user, LoginPlatform.Web);
+        var token = _jwtTokenGenerator.GenerateToken(user, LoginPlatform.Web, sessionId);
         return (user, token);
     }
 }

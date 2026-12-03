@@ -14,9 +14,11 @@ public interface IUserRepository
     Task<bool> ExistsByEmailAsync(string email);
     Task<User> CreateAsync(User user);
     Task UpdateAsync(User user);
-    Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin);
-    Task SetOfflineAsync(string userId, string platform);
-    Task UpdateGameHeartbeatAsync(string userId, DateTime timestamp);
+    Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null);
+    Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null);
+    Task SetOfflineAsync(string userId, string platform, string? sessionId = null);
+    Task<bool> UpdateHeartbeatAsync(string userId, string platform, string? sessionId, DateTime timestamp);
+    Task<bool> IsSessionActiveAsync(string userId, string platform, string sessionId);
     Task DeleteAsync(string id);
     Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0);
     Task<bool> HasItemAsync(string userId, string itemKey);

@@ -102,8 +102,9 @@ public class UserRepository : IUserRepository
     }
 
     private static readonly TimeSpan GameOnlineTtl = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan WebOnlineTtl = TimeSpan.FromSeconds(90);
 
-    public async Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin)
+    public async Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null)
     {
         var normalized = LoginPlatform.Normalize(platform);
         var idFilter = Builders<User>.Filter.Eq(u => u.Id, userId);
@@ -122,13 +123,21 @@ public class UserRepository : IUserRepository
             update = Builders<User>.Update
                 .Set(u => u.IsGameOnline, true)
                 .Set(u => u.GameLastSeenAt, lastLogin)
+                .Set(u => u.ActiveGameSessionId, sessionId)
                 .Set(u => u.LastLogin, lastLogin);
         }
         else
         {
-            notOnlineFilter = Builders<User>.Filter.Ne(u => u.IsWebOnline, true);
+            var staleThreshold = lastLogin.Subtract(WebOnlineTtl);
+            notOnlineFilter = Builders<User>.Filter.Or(
+                Builders<User>.Filter.Ne(u => u.IsWebOnline, true),
+                Builders<User>.Filter.Eq(u => u.WebLastSeenAt, null),
+                Builders<User>.Filter.Lt(u => u.WebLastSeenAt, staleThreshold)
+            );
             update = Builders<User>.Update
                 .Set(u => u.IsWebOnline, true)
+                .Set(u => u.WebLastSeenAt, lastLogin)
+                .Set(u => u.ActiveWebSessionId, sessionId)
                 .Set(u => u.LastLogin, lastLogin);
         }
 
@@ -139,26 +148,118 @@ public class UserRepository : IUserRepository
         return result.ModifiedCount > 0;
     }
 
-    public async Task SetOfflineAsync(string userId, string platform)
+    public async Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null)
     {
         var normalized = LoginPlatform.Normalize(platform);
         var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
 
         UpdateDefinition<User> update = normalized == LoginPlatform.Game
-            ? Builders<User>.Update.Set(u => u.IsGameOnline, false).Set(u => u.GameLastSeenAt, null)
-            : Builders<User>.Update.Set(u => u.IsWebOnline, false);
+            ? Builders<User>.Update
+                .Set(u => u.IsGameOnline, true)
+                .Set(u => u.GameLastSeenAt, lastLogin)
+                .Set(u => u.ActiveGameSessionId, sessionId)
+                .Set(u => u.LastLogin, lastLogin)
+            : Builders<User>.Update
+                .Set(u => u.IsWebOnline, true)
+                .Set(u => u.WebLastSeenAt, lastLogin)
+                .Set(u => u.ActiveWebSessionId, sessionId)
+                .Set(u => u.LastLogin, lastLogin);
 
         await _context.Users.UpdateOneAsync(filter, update);
     }
 
-    public async Task UpdateGameHeartbeatAsync(string userId, DateTime timestamp)
+    public async Task SetOfflineAsync(string userId, string platform, string? sessionId = null)
     {
-        var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
-        var update = Builders<User>.Update
-            .Set(u => u.IsGameOnline, true)
-            .Set(u => u.GameLastSeenAt, timestamp);
+        var normalized = LoginPlatform.Normalize(platform);
+        var filters = new List<FilterDefinition<User>>
+        {
+            Builders<User>.Filter.Eq(u => u.Id, userId)
+        };
 
-        await _context.Users.UpdateOneAsync(filter, update);
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            // Prevent a revoked/stale session's logout from clearing a newly established session.
+            filters.Add(normalized == LoginPlatform.Game
+                ? Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, null))
+                : Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, null)));
+        }
+
+        UpdateDefinition<User> update = normalized == LoginPlatform.Game
+            ? Builders<User>.Update
+                .Set(u => u.IsGameOnline, false)
+                .Unset(u => u.GameLastSeenAt)
+                .Unset(u => u.ActiveGameSessionId)
+            : Builders<User>.Update
+                .Set(u => u.IsWebOnline, false)
+                .Unset(u => u.WebLastSeenAt)
+                .Unset(u => u.ActiveWebSessionId);
+
+        await _context.Users.UpdateOneAsync(Builders<User>.Filter.And(filters), update);
+    }
+
+    public async Task<bool> UpdateHeartbeatAsync(string userId, string platform, string? sessionId, DateTime timestamp)
+    {
+        var normalized = LoginPlatform.Normalize(platform);
+        var isGame = normalized == LoginPlatform.Game;
+
+        var filters = new List<FilterDefinition<User>>
+        {
+            Builders<User>.Filter.Eq(u => u.Id, userId),
+            isGame
+                ? Builders<User>.Filter.Eq(u => u.IsGameOnline, true)
+                : Builders<User>.Filter.Eq(u => u.IsWebOnline, true)
+        };
+
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            filters.Add(isGame
+                ? Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, null))
+                : Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, null)));
+        }
+
+        UpdateDefinition<User> update = isGame
+            ? Builders<User>.Update.Set(u => u.GameLastSeenAt, timestamp)
+            : Builders<User>.Update.Set(u => u.WebLastSeenAt, timestamp);
+
+        if (!string.IsNullOrWhiteSpace(sessionId))
+        {
+            update = isGame
+                ? update.Set(u => u.ActiveGameSessionId, sessionId)
+                : update.Set(u => u.ActiveWebSessionId, sessionId);
+        }
+
+        var result = await _context.Users.UpdateOneAsync(Builders<User>.Filter.And(filters), update);
+        return result.MatchedCount > 0;
+    }
+
+    public async Task<bool> IsSessionActiveAsync(string userId, string platform, string sessionId)
+    {
+        var normalized = LoginPlatform.Normalize(platform);
+        var isGame = normalized == LoginPlatform.Game;
+
+        var filter = Builders<User>.Filter.And(
+            Builders<User>.Filter.Eq(u => u.Id, userId),
+            isGame
+                ? Builders<User>.Filter.Eq(u => u.IsGameOnline, true)
+                : Builders<User>.Filter.Eq(u => u.IsWebOnline, true),
+            isGame
+                ? Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveGameSessionId, null))
+                : Builders<User>.Filter.Or(
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, sessionId),
+                    Builders<User>.Filter.Eq(u => u.ActiveWebSessionId, null))
+        );
+
+        return await _context.Users.Find(filter).AnyAsync();
     }
 
     public async Task DeleteAsync(string id)

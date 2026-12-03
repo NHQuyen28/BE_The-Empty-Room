@@ -67,6 +67,18 @@ public class User
     [BsonIgnoreIfNull]
     public DateTime? GameLastSeenAt { get; set; }
 
+    [BsonElement("webLastSeenAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? WebLastSeenAt { get; set; }
+
+    [BsonElement("activeGameSessionId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveGameSessionId { get; set; }
+
+    [BsonElement("activeWebSessionId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveWebSessionId { get; set; }
+
     [BsonElement("ownedItemKeys")]
     public List<string> OwnedItemKeys { get; set; } = new();
 

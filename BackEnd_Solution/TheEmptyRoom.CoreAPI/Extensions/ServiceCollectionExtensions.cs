@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -101,6 +103,29 @@ public static class ServiceCollectionExtensions
                 ValidAudience = jwtSettings.Audience,
                 IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
                 ClockSkew = TimeSpan.Zero
+            };
+            options.Events = new JwtBearerEvents
+            {
+                OnTokenValidated = async context =>
+                {
+                    var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                    var platform = context.Principal?.FindFirstValue("platform");
+                    var sessionId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti);
+
+                    if (string.IsNullOrWhiteSpace(userId) ||
+                        string.IsNullOrWhiteSpace(platform) ||
+                        string.IsNullOrWhiteSpace(sessionId))
+                    {
+                        return;
+                    }
+
+                    var userRepo = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
+                    var isActive = await userRepo.IsSessionActiveAsync(userId, platform, sessionId);
+                    if (!isActive)
+                    {
+                        context.Fail("SESSION_REVOKED");
+                    }
+                }
             };
         });
 

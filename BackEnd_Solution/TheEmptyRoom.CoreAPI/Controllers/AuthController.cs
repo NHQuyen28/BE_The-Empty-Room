@@ -1,3 +1,4 @@
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
@@ -279,10 +280,11 @@ public class AuthController : ControllerBase
         var platform = !string.IsNullOrWhiteSpace(request?.Platform)
             ? request.Platform
             : User.FindFirstValue("platform");
+        var sessionId = User.FindFirstValue(JwtRegisteredClaimNames.Jti);
 
         try
         {
-            await _authService.LogoutAsync(currentUserId, platform);
+            await _authService.LogoutAsync(currentUserId, platform, sessionId);
             return Ok(ApiResponse<string?>.Ok(null, "Logged out successfully."));
         }
         catch (ArgumentException ex)
@@ -316,10 +318,21 @@ public class AuthController : ControllerBase
         var platform = !string.IsNullOrWhiteSpace(request?.Platform)
             ? request.Platform
             : User.FindFirstValue("platform");
+        var sessionId = User.FindFirstValue(JwtRegisteredClaimNames.Jti);
 
         try
         {
-            await _authService.HeartbeatAsync(currentUserId, platform);
+            var isActive = await _authService.HeartbeatAsync(currentUserId, platform, sessionId);
+            if (!isActive)
+            {
+                return Unauthorized(new
+                {
+                    success = false,
+                    code = "SESSION_REVOKED",
+                    message = "Phiên đăng nhập đã hết hạn hoặc bị thay thế bởi thiết bị khác."
+                });
+            }
+
             return Ok(ApiResponse<string?>.Ok(null, "Heartbeat updated."));
         }
         catch (ArgumentException ex)
