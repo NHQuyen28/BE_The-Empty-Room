@@ -9,7 +9,6 @@ using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
-using TheEmptyRoom.Infrastructure.Models;
 
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
@@ -22,21 +21,12 @@ public class AuthController : ControllerBase
     private static readonly object SsoCodeLock = new();
 
     private readonly IAuthService _authService;
-    private readonly IUserRepository _userRepository;
-    private readonly IGameActionStore _gameActionStore;
     private readonly IMemoryCache _memoryCache;
     private readonly ILogger<AuthController> _logger;
 
-    public AuthController(
-        IAuthService authService,
-        IUserRepository userRepository,
-        IGameActionStore gameActionStore,
-        IMemoryCache memoryCache,
-        ILogger<AuthController> logger)
+    public AuthController(IAuthService authService, IMemoryCache memoryCache, ILogger<AuthController> logger)
     {
         _authService = authService;
-        _userRepository = userRepository;
-        _gameActionStore = gameActionStore;
         _memoryCache = memoryCache;
         _logger = logger;
     }
@@ -310,11 +300,11 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Refresh the online heartbeat timestamp for the current game session and deliver any pending return-to-game action for Unity.
+    /// Refresh the online heartbeat timestamp for the current game session.
     /// </summary>
     [Authorize]
     [HttpPost("heartbeat")]
-    [ProducesResponseType(typeof(ApiResponse<HeartbeatResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<string?>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Heartbeat([FromBody] LogoutRequest? request = null)
@@ -332,8 +322,7 @@ public class AuthController : ControllerBase
 
         try
         {
-            var normalizedPlatform = LoginPlatform.Normalize(platform);
-            var isActive = await _authService.HeartbeatAsync(currentUserId, normalizedPlatform, sessionId);
+            var isActive = await _authService.HeartbeatAsync(currentUserId, platform, sessionId);
             if (!isActive)
             {
                 return Unauthorized(new
@@ -344,37 +333,7 @@ public class AuthController : ControllerBase
                 });
             }
 
-            PendingGameActionDto? pendingGameActionDto = null;
-            if (normalizedPlatform == LoginPlatform.Game)
-            {
-                var pendingAction = _gameActionStore.ConsumePendingAction(currentUserId);
-                if (pendingAction != null)
-                {
-                    var user = await _userRepository.GetByIdAsync(currentUserId);
-                    var ownedItemKeys = user?.OwnedItemKeys != null
-                        ? new List<string>(user.OwnedItemKeys)
-                        : new List<string>();
-
-                    if (!string.IsNullOrWhiteSpace(pendingAction.ItemKey) &&
-                        !ownedItemKeys.Contains(pendingAction.ItemKey, StringComparer.OrdinalIgnoreCase))
-                    {
-                        ownedItemKeys.Add(pendingAction.ItemKey);
-                    }
-
-                    pendingGameActionDto = new PendingGameActionDto
-                    {
-                        Type = pendingAction.Type,
-                        OrderCode = pendingAction.OrderCode,
-                        ItemKey = pendingAction.ItemKey,
-                        RequestedAt = pendingAction.RequestedAt,
-                        OwnedItemKeys = ownedItemKeys
-                    };
-                }
-            }
-
-            return Ok(ApiResponse<HeartbeatResponse>.Ok(
-                new HeartbeatResponse { PendingGameAction = pendingGameActionDto },
-                "Heartbeat updated."));
+            return Ok(ApiResponse<string?>.Ok(null, "Heartbeat updated."));
         }
         catch (ArgumentException ex)
         {
