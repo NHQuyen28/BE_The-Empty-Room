@@ -14,17 +14,25 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/payments")]
 public class PaymentsController : ControllerBase
 {
+    private const string DefaultDeepLinkScheme = "theemptyroom";
+
     private readonly IPayOSPaymentService _paymentService;
     private readonly IPaymentRepository _paymentRepository;
+    private readonly IGameActionStore _gameActionStore;
+    private readonly IConfiguration _configuration;
     private readonly ILogger<PaymentsController> _logger;
 
     public PaymentsController(
         IPayOSPaymentService paymentService,
         IPaymentRepository paymentRepository,
+        IGameActionStore gameActionStore,
+        IConfiguration configuration,
         ILogger<PaymentsController> logger)
     {
         _paymentService = paymentService;
         _paymentRepository = paymentRepository;
+        _gameActionStore = gameActionStore;
+        _configuration = configuration;
         _logger = logger;
     }
 
@@ -180,6 +188,63 @@ public class PaymentsController : ControllerBase
             _logger.LogError(ex, "Unexpected error in CreateCheckout.");
             return StatusCode(StatusCodes.Status500InternalServerError,
                 ApiResponse<object>.Fail("An unexpected error occurred while creating checkout."));
+        }
+    }
+
+    /// <summary>
+    /// Queues a short-lived return-to-game signal for Unity after a completed payment
+    /// and returns the custom protocol deep link URL.
+    /// </summary>
+    [HttpPost("{orderCode:long}/return-to-game")]
+    [HttpPost("/api/payment/order/{orderCode:long}/return-to-game")]
+    [Authorize]
+    public async Task<IActionResult> ReturnToGame(long orderCode)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+
+        try
+        {
+            var payment = await _paymentRepository.GetByOrderCodeForUserAsync(orderCode, userId);
+            if (payment is null)
+                return NotFound(ApiResponse<object>.Fail("Payment order not found."));
+
+            if (!PaymentStatus.IsSuccess(payment.Status))
+                return BadRequest(ApiResponse<object>.Fail("Payment order is not completed yet."));
+
+            _gameActionStore.SetPendingAction(
+                userId,
+                new PendingGameAction
+                {
+                    Type = PendingGameActionTypes.ReturnFromStore,
+                    OrderCode = payment.OrderCode,
+                    ItemKey = payment.ItemKey,
+                    RequestedAt = DateTime.UtcNow
+                });
+
+            var rawScheme = _configuration["DeepLinkScheme"] ?? _configuration["PayOS:DeepLinkScheme"];
+            var scheme = string.IsNullOrWhiteSpace(rawScheme)
+                ? DefaultDeepLinkScheme
+                : rawScheme.Trim().TrimEnd('/').TrimEnd(':');
+            if (string.IsNullOrWhiteSpace(scheme))
+                scheme = DefaultDeepLinkScheme;
+
+            var deepLinkUrl = $"{scheme}://return-from-store?status=success&orderCode={payment.OrderCode}&itemKey={Uri.EscapeDataString(payment.ItemKey ?? string.Empty)}";
+
+            return Ok(ApiResponse<ReturnToGameResponse>.Ok(new ReturnToGameResponse
+            {
+                OrderCode = payment.OrderCode,
+                ItemKey = payment.ItemKey ?? string.Empty,
+                DeepLinkUrl = deepLinkUrl,
+                Synced = true
+            }, "Return-to-game signal queued."));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in ReturnToGame for order {OrderCode}.", orderCode);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while queuing return-to-game signal."));
         }
     }
 }

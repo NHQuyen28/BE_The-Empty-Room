@@ -40,6 +40,9 @@ public static class ServiceCollectionExtensions
             configuration.GetSection(GeminiSettings.SectionName));
         services.AddHttpClient<IPangeaAiService, PangeaAiService>();
 
+        // Pending Game Actions (Return-to-Game signal for Unity heartbeat)
+        services.AddSingleton<IGameActionStore, InMemoryGameActionStore>();
+
         // Cloudinary Image Storage Configuration
         services.Configure<CloudinarySettings>(
             configuration.GetSection(CloudinarySettings.SectionName));
