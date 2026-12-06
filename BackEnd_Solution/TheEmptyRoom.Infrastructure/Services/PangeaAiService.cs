@@ -91,7 +91,17 @@ public class PangeaAiService : IPangeaAiService
             return (false, string.Empty, is404, $"HTTP {(int)response.StatusCode}: {body}");
         }
 
-        string reply = ExtractReplyText(body);
+        var (reply, finishReason) = ExtractReply(body);
+        if (!string.IsNullOrEmpty(finishReason) &&
+            !string.Equals(finishReason, "STOP", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogWarning(
+                "Gemini model '{Model}' finished with reason '{FinishReason}' (replyLength={ReplyLength}).",
+                model,
+                finishReason,
+                reply.Length);
+        }
+
         if (string.IsNullOrWhiteSpace(reply))
         {
             reply = "...(Pangea chỉ mỉm cười lặng lẽ trong bóng tối)...";
@@ -177,7 +187,7 @@ public class PangeaAiService : IPangeaAiService
         return JsonSerializer.Serialize(payload);
     }
 
-    private static string ExtractReplyText(string responseJson)
+    private static (string Reply, string? FinishReason) ExtractReply(string responseJson)
     {
         try
         {
@@ -187,17 +197,37 @@ public class PangeaAiService : IPangeaAiService
                 candidates.GetArrayLength() > 0)
             {
                 var first = candidates[0];
+                string? finishReason = first.TryGetProperty("finishReason", out var finishEl) &&
+                                       finishEl.ValueKind == JsonValueKind.String
+                    ? finishEl.GetString()
+                    : null;
+
                 if (first.TryGetProperty("content", out var content) &&
                     content.TryGetProperty("parts", out var parts) &&
                     parts.ValueKind == JsonValueKind.Array &&
                     parts.GetArrayLength() > 0)
                 {
-                    var textEl = parts[0];
-                    if (textEl.TryGetProperty("text", out var text))
+                    var sb = new StringBuilder();
+                    foreach (var part in parts.EnumerateArray())
                     {
-                        return text.GetString()?.Trim() ?? string.Empty;
+                        // Skip internal reasoning parts returned by thinking-capable Gemini models.
+                        if (part.TryGetProperty("thought", out var thoughtEl) &&
+                            thoughtEl.ValueKind == JsonValueKind.True)
+                        {
+                            continue;
+                        }
+
+                        if (part.TryGetProperty("text", out var textEl) &&
+                            textEl.ValueKind == JsonValueKind.String)
+                        {
+                            sb.Append(textEl.GetString());
+                        }
                     }
+
+                    return (sb.ToString().Trim(), finishReason);
                 }
+
+                return (string.Empty, finishReason);
             }
         }
         catch
@@ -205,6 +235,6 @@ public class PangeaAiService : IPangeaAiService
             // Ignore malformed response and fall back to empty string
         }
 
-        return string.Empty;
+        return (string.Empty, null);
     }
 }
