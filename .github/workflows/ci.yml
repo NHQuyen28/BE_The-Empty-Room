@@ -2,9 +2,7 @@ name: BE CI — Automated Test Suite (SEP490)
 
 on:
   push:
-    branches: [ main, master, develop ]
   pull_request:
-    branches: [ main, master, develop ]
   workflow_dispatch:
 
 jobs:
