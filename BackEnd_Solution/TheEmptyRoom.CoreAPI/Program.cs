@@ -204,3 +204,5 @@ static async Task RegisterPayOSWebhookAsync(IServiceProvider services, string we
         logger.LogWarning(ex, "PayOS webhook registration failed for {WebhookUrl}.", webhookUrl);
     }
 }
+
+public partial class Program { }
