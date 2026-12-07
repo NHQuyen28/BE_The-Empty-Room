@@ -621,6 +621,9 @@ public class WebPlatformIntegrationTests
         factory.SeedNews("Cached News", status: "published");
         var client = factory.CreateClient();
 
+        // Warm up MVC pipeline once before timing warm cached reads (matches NFR-07 warm target)
+        _ = await client.GetAsync("/healthz");
+
         var sw = Stopwatch.StartNew();
         var s1 = await client.GetAsync("/api/store/skins");
         var s2 = await client.GetAsync("/api/store/skins");

@@ -23,6 +23,8 @@ jobs:
         run: dotnet restore BackEnd_Solution/TheEmptyRoom.Tests/TheEmptyRoom.Tests.csproj
 
       - name: Build & Run All Automated Tests
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
         run: dotnet test BackEnd_Solution/TheEmptyRoom.Tests/TheEmptyRoom.Tests.csproj --configuration Release --no-restore --verbosity normal --logger "trx;LogFileName=test-results.trx"
 
       - name: Upload Test Results Artifact

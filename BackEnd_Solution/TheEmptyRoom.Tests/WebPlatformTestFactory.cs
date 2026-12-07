@@ -29,10 +29,25 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
+        // UseSetting applies before Program.cs runs AddInfrastructureServices(builder.Configuration),
+        // ensuring tests never depend on local gitignored appsettings.Development.json in CI.
+        builder.UseSetting("ASPNETCORE_ENVIRONMENT", "Development");
+        builder.UseSetting("JwtSettings:SecretKey", "IntegrationTestSecretKey_MustBeAtLeast32BytesLong12345!");
+        builder.UseSetting("JwtSettings:Issuer", "TheEmptyRoomTestIssuer");
+        builder.UseSetting("JwtSettings:Audience", "TheEmptyRoomTestAudience");
+        builder.UseSetting("JwtSettings:ExpiryInDays", "7");
+        builder.UseSetting("PayOS:ClientId", "test-client-id");
+        builder.UseSetting("PayOS:ApiKey", "test-api-key");
+        builder.UseSetting("PayOS:ChecksumKey", "test-checksum-key-1234567890abcdef");
+        builder.UseSetting("PayOS:ReturnUrl", "https://the-empty-room.onrender.com/store?payment=return");
+        builder.UseSetting("PayOS:CancelUrl", "https://the-empty-room.onrender.com/store?payment=cancel");
+        builder.UseSetting("PayOS:WebhookUrl", "");
+
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["ASPNETCORE_ENVIRONMENT"] = "Development",
                 ["JwtSettings:SecretKey"] = "IntegrationTestSecretKey_MustBeAtLeast32BytesLong12345!",
                 ["JwtSettings:Issuer"] = "TheEmptyRoomTestIssuer",
                 ["JwtSettings:Audience"] = "TheEmptyRoomTestAudience",
