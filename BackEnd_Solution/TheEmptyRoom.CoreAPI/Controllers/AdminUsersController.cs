@@ -67,6 +67,7 @@ public class AdminUsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"User với ID hoặc Username '{id}' không tồn tại."));
         }
 
+        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var payments = await _paymentRepository.GetByUserIdAsync(user.Id ?? id);
         var orderResponses = payments.Select(p => new PaymentResponse
         {
@@ -84,6 +85,7 @@ public class AdminUsersController : ControllerBase
             Status = p.Status,
             TransactionRef = p.TransactionRef,
             CreatedAt = p.CreatedAt,
+            ExpiryTime = p.ExpiryTime ?? p.GetEffectiveExpiryTime(),
             PaidAt = p.PaidAt,
             Note = p.Note
         }).ToList();
@@ -235,6 +237,8 @@ public class AdminUsersController : ControllerBase
             Bio = user.Bio,
             Role = user.Role,
             Status = user.Status,
+            IsWebOnline = user.IsWebOnline,
+            IsGameOnline = user.IsGameOnline,
             OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
             TotalSpent = user.TotalSpent,
             OrderCount = user.OrderCount,

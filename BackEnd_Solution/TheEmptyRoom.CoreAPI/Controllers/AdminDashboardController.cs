@@ -35,7 +35,8 @@ public class AdminDashboardController : ControllerBase
                 Total = model.OrderStats.Total,
                 Success = model.OrderStats.Success,
                 Pending = model.OrderStats.Pending,
-                Cancel = model.OrderStats.Cancel
+                Cancel = model.OrderStats.Cancel,
+                Failed = model.OrderStats.Failed
             }
         };
 
@@ -44,9 +45,9 @@ public class AdminDashboardController : ControllerBase
 
     [HttpGet("charts")]
     [ProducesResponseType(typeof(ApiResponse<DashboardChartsResponse>), StatusCodes.Status200OK)]
-    public async Task<IActionResult> GetCharts()
+    public async Task<IActionResult> GetCharts([FromQuery] int days = 7)
     {
-        var model = await _dashboardService.GetChartsAsync();
+        var model = await _dashboardService.GetChartsAsync(days);
 
         var response = new DashboardChartsResponse
         {

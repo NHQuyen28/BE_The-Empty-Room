@@ -10,13 +10,22 @@ namespace TheEmptyRoom.Infrastructure.Services;
 public class AuthService : IAuthService
 {
     private const int MaxOtpAttempts = 5;
+    private static readonly TimeSpan OtpTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan OtpResendCooldown = TimeSpan.FromSeconds(60);
+
     private readonly IUserRepository _userRepository;
+    private readonly IOtpTokenRepository _otpTokenRepository;
     private readonly JwtTokenGenerator _jwtTokenGenerator;
     private readonly EmailSender _emailSender;
 
-    public AuthService(IUserRepository userRepository, JwtTokenGenerator jwtTokenGenerator, EmailSender emailSender)
+    public AuthService(
+        IUserRepository userRepository,
+        IOtpTokenRepository otpTokenRepository,
+        JwtTokenGenerator jwtTokenGenerator,
+        EmailSender emailSender)
     {
         _userRepository = userRepository;
+        _otpTokenRepository = otpTokenRepository;
         _jwtTokenGenerator = jwtTokenGenerator;
         _emailSender = emailSender;
     }
@@ -24,6 +33,90 @@ public class AuthService : IAuthService
     private static string GenerateSecureOtp()
     {
         return RandomNumberGenerator.GetInt32(100000, 1000000).ToString("D6");
+    }
+
+    private async Task<string> IssueOtpAsync(string userId, string purpose, bool enforceCooldown = false)
+    {
+        var now = DateTime.UtcNow;
+        if (enforceCooldown)
+        {
+            var existing = await _otpTokenRepository.GetAsync(userId, purpose);
+            if (existing != null && (now - existing.LastSentAt) < OtpResendCooldown)
+            {
+                throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
+            }
+        }
+
+        var code = GenerateSecureOtp();
+        await _otpTokenRepository.UpsertAsync(new OtpToken
+        {
+            UserId = userId,
+            Purpose = purpose,
+            Code = code,
+            Attempts = 0,
+            LastSentAt = now,
+            ExpiresAt = now.Add(OtpTtl),
+            CreatedAt = now
+        });
+
+        return code;
+    }
+
+    private async Task<bool> ValidateOtpBooleanAsync(string userId, string purpose, string inputCode, bool deleteOnSuccess)
+    {
+        var tokenDoc = await _otpTokenRepository.GetAsync(userId, purpose);
+        if (tokenDoc == null) return false;
+
+        if (tokenDoc.Attempts >= MaxOtpAttempts)
+        {
+            await _otpTokenRepository.DeleteAsync(userId, purpose);
+            return false;
+        }
+
+        if (tokenDoc.ExpiresAt < DateTime.UtcNow || string.IsNullOrWhiteSpace(tokenDoc.Code))
+            return false;
+
+        if (!string.Equals(tokenDoc.Code, inputCode.Trim(), StringComparison.Ordinal))
+        {
+            await _otpTokenRepository.IncrementAttemptsAsync(userId, purpose);
+            return false;
+        }
+
+        if (deleteOnSuccess)
+        {
+            await _otpTokenRepository.DeleteAsync(userId, purpose);
+        }
+
+        return true;
+    }
+
+    private async Task ValidateOtpOrThrowAsync(
+        string userId,
+        string purpose,
+        string inputCode,
+        string expiredMessage,
+        string invalidMessage)
+    {
+        var tokenDoc = await _otpTokenRepository.GetAsync(userId, purpose);
+
+        if (tokenDoc != null && tokenDoc.Attempts >= MaxOtpAttempts)
+        {
+            await _otpTokenRepository.DeleteAsync(userId, purpose);
+            throw new InvalidOperationException("Too many failed attempts. Please request a new OTP.");
+        }
+
+        if (tokenDoc == null || tokenDoc.ExpiresAt < DateTime.UtcNow || string.IsNullOrWhiteSpace(tokenDoc.Code))
+        {
+            throw new InvalidOperationException(expiredMessage);
+        }
+
+        if (!string.Equals(tokenDoc.Code, inputCode.Trim(), StringComparison.Ordinal))
+        {
+            await _otpTokenRepository.IncrementAttemptsAsync(userId, purpose);
+            throw new InvalidOperationException(invalidMessage);
+        }
+
+        await _otpTokenRepository.DeleteAsync(userId, purpose);
     }
 
     public async Task<User> RegisterAsync(string username, string email, string password)
@@ -42,7 +135,6 @@ public class AuthService : IAuthService
         }
 
         var hashedPassword = PasswordHasher.HashPassword(password);
-        string otp = GenerateSecureOtp();
         var newUser = new User
         {
             Username = trimmedUsername,
@@ -52,13 +144,10 @@ public class AuthService : IAuthService
             Role = "user",
             Status = "PENDING",
             IsEmailVerified = false,
-            OwnedItemKeys = new List<string>(),
+            OwnedItemKeys = new List<string> { DefaultSkins.DefaultCharacterId },
             TotalSpent = 0,
             OrderCount = 0,
-            CreatedAt = DateTime.UtcNow,
-            VerificationOTP = otp,
-            VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10),
-            VerificationAttempts = 0
+            CreatedAt = DateTime.UtcNow
         };
 
         User createdUser;
@@ -71,6 +160,7 @@ public class AuthService : IAuthService
             throw new InvalidOperationException("A user with this username or email already exists.", ex);
         }
 
+        var otp = await IssueOtpAsync(createdUser.Id!, OtpPurpose.EmailVerification);
         string body = EmailTemplates.GenerateVerifyAccountEmail(createdUser.Username, otp);
 
         // Gửi email không đồng bộ trong nền (background) để response HTTP trả về ngay tức thì (<100ms)
@@ -90,8 +180,9 @@ public class AuthService : IAuthService
         return createdUser;
     }
 
-    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password)
+    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password, string? platform = null)
     {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
         var trimmedIdentifier = usernameOrEmail.Trim();
         var user = await _userRepository.GetByUsernameOrEmailAsync(trimmedIdentifier);
 
@@ -116,15 +207,10 @@ public class AuthService : IAuthService
 
         if (!user.IsEmailVerified)
         {
-            // Tự động gia hạn và gửi lại OTP nếu mã cũ đã hết hạn hoặc chưa có
-            if (string.IsNullOrWhiteSpace(user.VerificationOTP) || user.VerificationOTPExpiryTime < DateTime.UtcNow)
+            var existingOtp = await _otpTokenRepository.GetAsync(user.Id!, OtpPurpose.EmailVerification);
+            if (existingOtp == null || string.IsNullOrWhiteSpace(existingOtp.Code) || existingOtp.ExpiresAt < DateTime.UtcNow)
             {
-                var newOtp = GenerateSecureOtp();
-                user.VerificationOTP = newOtp;
-                user.VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
-                user.VerificationAttempts = 0;
-                await _userRepository.UpdateAsync(user);
-
+                var newOtp = await IssueOtpAsync(user.Id!, OtpPurpose.EmailVerification);
                 var emailBody = EmailTemplates.GenerateVerifyAccountEmail(user.Username, newOtp);
                 _ = Task.Run(async () =>
                 {
@@ -142,34 +228,56 @@ public class AuthService : IAuthService
             throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
-        // Update last login
-        user.LastLogin = DateTime.UtcNow;
-        await _userRepository.UpdateAsync(user);
+        // Atomically check and set online flag + active session ID for the requested platform
+        var now = DateTime.UtcNow;
+        var sessionId = Guid.NewGuid().ToString();
+        var acquired = await _userRepository.TrySetOnlineAsync(user.Id!, normalizedPlatform, now, sessionId);
+        if (!acquired)
+        {
+            throw new AccountAlreadyOnlineException(normalizedPlatform);
+        }
 
-        var token = _jwtTokenGenerator.GenerateToken(user);
+        user.LastLogin = now;
+        if (normalizedPlatform == LoginPlatform.Game)
+        {
+            user.IsGameOnline = true;
+            user.GameLastSeenAt = now;
+            user.ActiveGameSessionId = sessionId;
+        }
+        else
+        {
+            user.IsWebOnline = true;
+            user.WebLastSeenAt = now;
+            user.ActiveWebSessionId = sessionId;
+        }
+
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
+        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
         return (user, token);
+    }
+
+    public async Task LogoutAsync(string userId, string? platform = null, string? sessionId = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        await _userRepository.SetOfflineAsync(userId, normalizedPlatform, sessionId);
+    }
+
+    public async Task<bool> HeartbeatAsync(string userId, string? platform = null, string? sessionId = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        return await _userRepository.UpdateHeartbeatAsync(userId, normalizedPlatform, sessionId, DateTime.UtcNow);
     }
 
     public async Task GenerateAndSendOtpAsync(string email)
     {
         var trimmedEmail = email.Trim().ToLowerInvariant();
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
-        
+
         // Prevent user enumeration and only send to verified accounts
         if (user == null || !user.IsEmailVerified) return;
 
-        if (user.LastResetPasswordOTPSentAt.HasValue && (DateTime.UtcNow - user.LastResetPasswordOTPSentAt.Value).TotalSeconds < 60)
-        {
-            throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
-        }
-
-        string otp = GenerateSecureOtp();
-        user.ResetPasswordOTP = otp;
-        user.OTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
-        user.LastResetPasswordOTPSentAt = DateTime.UtcNow;
-        user.ResetPasswordAttempts = 0;
-        await _userRepository.UpdateAsync(user);
-
+        var otp = await IssueOtpAsync(user.Id!, OtpPurpose.ResetPassword, enforceCooldown: true);
         string body = EmailTemplates.GenerateResetPasswordEmail(user.Username, otp);
         try
         {
@@ -187,31 +295,12 @@ public class AuthService : IAuthService
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null) return false;
 
-        // Brute-force protection: invalidate code if maximum attempts exceeded
-        if (user.ResetPasswordAttempts >= MaxOtpAttempts)
-        {
-            user.ResetPasswordOTP = null;
-            user.OTPExpiryTime = null;
-            user.ResetPasswordAttempts = 0;
-            await _userRepository.UpdateAsync(user);
-            return false;
-        }
-
-        if (user.OTPExpiryTime < DateTime.UtcNow || string.IsNullOrWhiteSpace(user.ResetPasswordOTP))
-            return false;
-
-        if (!string.Equals(user.ResetPasswordOTP, otp.Trim(), StringComparison.Ordinal))
-        {
-            user.ResetPasswordAttempts++;
-            await _userRepository.UpdateAsync(user);
-            return false;
-        }
-
-        return true;
+        return await ValidateOtpBooleanAsync(user.Id!, OtpPurpose.ResetPassword, otp, deleteOnSuccess: false);
     }
 
-    public async Task<(User? User, string? Token, string? ResetToken)> ProcessVerifyOtpAsync(string email, string otpCode, string? purpose)
+    public async Task<(User? User, string? Token, string? ResetToken)> ProcessVerifyOtpAsync(string email, string otpCode, string? purpose, string? platform = null)
     {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
         var trimmedEmail = email.Trim().ToLowerInvariant();
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null)
@@ -223,72 +312,62 @@ public class AuthService : IAuthService
 
         if (isReset)
         {
-            // Verify reset password OTP
-            if (user.ResetPasswordAttempts >= MaxOtpAttempts)
-            {
-                user.ResetPasswordOTP = null;
-                user.OTPExpiryTime = null;
-                user.ResetPasswordAttempts = 0;
-                await _userRepository.UpdateAsync(user);
-                throw new InvalidOperationException("Too many failed attempts. Please request a new OTP.");
-            }
+            await ValidateOtpOrThrowAsync(
+                user.Id!,
+                OtpPurpose.ResetPassword,
+                otpCode,
+                "OTP has expired or is invalid. Please request a new OTP.",
+                "Invalid OTP code.");
 
-            if (user.OTPExpiryTime < DateTime.UtcNow || string.IsNullOrWhiteSpace(user.ResetPasswordOTP))
-            {
-                throw new InvalidOperationException("OTP has expired or is invalid. Please request a new OTP.");
-            }
-
-            if (!string.Equals(user.ResetPasswordOTP, otpCode.Trim(), StringComparison.Ordinal))
-            {
-                user.ResetPasswordAttempts++;
-                await _userRepository.UpdateAsync(user);
-                throw new InvalidOperationException("Invalid OTP code.");
-            }
-
-            // Issue a 10-minute secure resetToken
+            // Issue a 10-minute secure resetToken in OtpTokens
             var resetToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
-            user.ResetToken = resetToken;
-            user.ResetTokenExpiry = DateTime.UtcNow.AddMinutes(10);
-            user.ResetPasswordOTP = null;
-            user.OTPExpiryTime = null;
-            user.ResetPasswordAttempts = 0;
-            await _userRepository.UpdateAsync(user);
+            var now = DateTime.UtcNow;
+            await _otpTokenRepository.UpsertAsync(new OtpToken
+            {
+                UserId = user.Id!,
+                Purpose = OtpPurpose.PasswordResetToken,
+                Code = resetToken,
+                Attempts = 0,
+                LastSentAt = now,
+                ExpiresAt = now.Add(OtpTtl),
+                CreatedAt = now
+            });
 
             return (null, null, resetToken);
         }
         else
         {
-            // Purpose: register / verify-email
-            if (user.VerificationAttempts >= MaxOtpAttempts)
-            {
-                user.VerificationOTP = null;
-                user.VerificationOTPExpiryTime = null;
-                user.VerificationAttempts = 0;
-                await _userRepository.UpdateAsync(user);
-                throw new InvalidOperationException("Too many failed attempts. Please request a new OTP.");
-            }
-
-            if (user.VerificationOTPExpiryTime < DateTime.UtcNow || string.IsNullOrWhiteSpace(user.VerificationOTP))
-            {
-                throw new InvalidOperationException("Verification code has expired. Please request a new code.");
-            }
-
-            if (!string.Equals(user.VerificationOTP, otpCode.Trim(), StringComparison.Ordinal))
-            {
-                user.VerificationAttempts++;
-                await _userRepository.UpdateAsync(user);
-                throw new InvalidOperationException("Invalid verification code.");
-            }
+            await ValidateOtpOrThrowAsync(
+                user.Id!,
+                OtpPurpose.EmailVerification,
+                otpCode,
+                "Verification code has expired. Please request a new code.",
+                "Invalid verification code.");
 
             user.IsEmailVerified = true;
             user.Status = "ACTIVE";
-            user.VerificationOTP = null;
-            user.VerificationOTPExpiryTime = null;
-            user.VerificationAttempts = 0;
             user.LastLogin = DateTime.UtcNow;
+            var sessionId = Guid.NewGuid().ToString();
+            if (normalizedPlatform == LoginPlatform.Game)
+            {
+                user.IsGameOnline = true;
+                user.GameLastSeenAt = user.LastLogin;
+                user.ActiveGameSessionId = sessionId;
+            }
+            else
+            {
+                user.IsWebOnline = true;
+                user.WebLastSeenAt = user.LastLogin;
+                user.ActiveWebSessionId = sessionId;
+            }
+            user.OwnedItemKeys ??= new List<string>();
+            if (!user.OwnedItemKeys.Any(k => string.Equals(k, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase)))
+            {
+                user.OwnedItemKeys.Add(DefaultSkins.DefaultCharacterId);
+            }
             await _userRepository.UpdateAsync(user);
 
-            var token = _jwtTokenGenerator.GenerateToken(user);
+            var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
             return (user, token, null);
         }
     }
@@ -303,18 +382,21 @@ public class AuthService : IAuthService
         }
 
         var trimmedKey = otpOrToken.Trim();
+        var now = DateTime.UtcNow;
 
         // 1. Check if matching valid resetToken
-        bool isValidResetToken = !string.IsNullOrWhiteSpace(user.ResetToken)
-            && string.Equals(user.ResetToken, trimmedKey, StringComparison.Ordinal)
-            && user.ResetTokenExpiry.HasValue
-            && user.ResetTokenExpiry.Value > DateTime.UtcNow;
+        var resetTokenDoc = await _otpTokenRepository.GetAsync(user.Id!, OtpPurpose.PasswordResetToken);
+        bool isValidResetToken = resetTokenDoc != null
+            && !string.IsNullOrWhiteSpace(resetTokenDoc.Code)
+            && string.Equals(resetTokenDoc.Code, trimmedKey, StringComparison.Ordinal)
+            && resetTokenDoc.ExpiresAt > now;
 
         // 2. Check fallback OTP if client sent otpCode directly
-        bool isValidOtp = !string.IsNullOrWhiteSpace(user.ResetPasswordOTP)
-            && string.Equals(user.ResetPasswordOTP, trimmedKey, StringComparison.Ordinal)
-            && user.OTPExpiryTime.HasValue
-            && user.OTPExpiryTime.Value > DateTime.UtcNow;
+        var otpDoc = await _otpTokenRepository.GetAsync(user.Id!, OtpPurpose.ResetPassword);
+        bool isValidOtp = otpDoc != null
+            && !string.IsNullOrWhiteSpace(otpDoc.Code)
+            && string.Equals(otpDoc.Code, trimmedKey, StringComparison.Ordinal)
+            && otpDoc.ExpiresAt > now;
 
         if (!isValidResetToken && !isValidOtp)
         {
@@ -322,13 +404,10 @@ public class AuthService : IAuthService
         }
 
         user.Password = PasswordHasher.HashPassword(newPassword);
-        user.ResetToken = null;
-        user.ResetTokenExpiry = null;
-        user.ResetPasswordOTP = null;
-        user.OTPExpiryTime = null;
-        user.ResetPasswordAttempts = 0;
-
         await _userRepository.UpdateAsync(user);
+
+        await _otpTokenRepository.DeleteAsync(user.Id!, OtpPurpose.PasswordResetToken);
+        await _otpTokenRepository.DeleteAsync(user.Id!, OtpPurpose.ResetPassword);
     }
 
     public async Task<bool> VerifyEmailAsync(string email, string otp)
@@ -337,31 +416,11 @@ public class AuthService : IAuthService
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null) return false;
 
-        // Brute-force protection: invalidate code if maximum attempts exceeded
-        if (user.VerificationAttempts >= MaxOtpAttempts)
-        {
-            user.VerificationOTP = null;
-            user.VerificationOTPExpiryTime = null;
-            user.VerificationAttempts = 0;
-            await _userRepository.UpdateAsync(user);
-            return false;
-        }
-
-        if (user.VerificationOTPExpiryTime < DateTime.UtcNow || string.IsNullOrWhiteSpace(user.VerificationOTP))
-            return false;
-
-        if (!string.Equals(user.VerificationOTP, otp.Trim(), StringComparison.Ordinal))
-        {
-            user.VerificationAttempts++;
-            await _userRepository.UpdateAsync(user);
-            return false;
-        }
+        var isValid = await ValidateOtpBooleanAsync(user.Id!, OtpPurpose.EmailVerification, otp, deleteOnSuccess: true);
+        if (!isValid) return false;
 
         user.IsEmailVerified = true;
         user.Status = "ACTIVE";
-        user.VerificationOTP = null;
-        user.VerificationOTPExpiryTime = null;
-        user.VerificationAttempts = 0;
         await _userRepository.UpdateAsync(user);
 
         return true;
@@ -372,25 +431,18 @@ public class AuthService : IAuthService
         var trimmedEmail = email.Trim().ToLowerInvariant();
         var user = await _userRepository.GetByEmailAsync(trimmedEmail);
         if (user == null)
-            return; // Prevent user enumeration
-
-        if (user.IsEmailVerified)
-            return;
-
-        if (user.LastVerificationOTPSentAt.HasValue && (DateTime.UtcNow - user.LastVerificationOTPSentAt.Value).TotalSeconds < 60)
         {
-            throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
+            Console.WriteLine($"[AUTH_RESEND_OTP] Resend skipped: User with email '{trimmedEmail}' not found in database.");
+            return; // Prevent user enumeration
         }
 
-        var newOtp = GenerateSecureOtp();
+        if (user.IsEmailVerified)
+        {
+            Console.WriteLine($"[AUTH_RESEND_OTP] Resend skipped: Account '{user.Username}' ({trimmedEmail}) is already verified.");
+            return;
+        }
 
-        user.VerificationOTP = newOtp;
-        user.VerificationOTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
-        user.LastVerificationOTPSentAt = DateTime.UtcNow;
-        user.VerificationAttempts = 0;
-
-        await _userRepository.UpdateAsync(user);
-
+        var newOtp = await IssueOtpAsync(user.Id!, OtpPurpose.EmailVerification, enforceCooldown: true);
         var emailBody = EmailTemplates.GenerateVerifyAccountEmail(user.Username, newOtp);
         try
         {
@@ -410,20 +462,7 @@ public class AuthService : IAuthService
         if (user == null || !user.IsEmailVerified)
             return;
 
-        if (user.LastResetPasswordOTPSentAt.HasValue && (DateTime.UtcNow - user.LastResetPasswordOTPSentAt.Value).TotalSeconds < 60)
-        {
-            throw new InvalidOperationException("Please wait 60 seconds before requesting a new OTP.");
-        }
-
-        var newOtp = GenerateSecureOtp();
-
-        user.ResetPasswordOTP = newOtp;
-        user.OTPExpiryTime = DateTime.UtcNow.AddMinutes(10);
-        user.LastResetPasswordOTPSentAt = DateTime.UtcNow;
-        user.ResetPasswordAttempts = 0;
-
-        await _userRepository.UpdateAsync(user);
-
+        var newOtp = await IssueOtpAsync(user.Id!, OtpPurpose.ResetPassword, enforceCooldown: true);
         var emailBody = EmailTemplates.GenerateResetPasswordEmail(user.Username, newOtp);
         try
         {
@@ -477,5 +516,41 @@ public class AuthService : IAuthService
 
         user.Password = PasswordHasher.HashPassword(newPassword);
         await _userRepository.UpdateAsync(user);
+    }
+
+    public async Task<(User User, string Token)> IssueWebSessionAsync(string userId)
+    {
+        var user = await _userRepository.GetByIdAsync(userId);
+        if (user == null)
+        {
+            throw new UnauthorizedAccessException("User not found.");
+        }
+
+        if (string.Equals(user.Status, "BANNED", StringComparison.OrdinalIgnoreCase))
+        {
+            var durationText = user.BanInfo?.DurationText ?? "Tạm thời";
+            var reason = user.BanInfo?.Reason ?? "Vi phạm quy định hệ thống";
+            throw new UserBannedException(user.BanInfo, $"Tài khoản của bạn đã bị khóa ({durationText}). Lý do: {reason}.");
+        }
+
+        if (!user.IsEmailVerified)
+        {
+            throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt.");
+        }
+
+        // Replace any existing web session because this is an explicit SSO handoff from the authenticated game client.
+        var now = DateTime.UtcNow;
+        var sessionId = Guid.NewGuid().ToString();
+        await _userRepository.ForceSetOnlineAsync(user.Id!, LoginPlatform.Web, now, sessionId);
+
+        user.LastLogin = now;
+        user.IsWebOnline = true;
+        user.WebLastSeenAt = now;
+        user.ActiveWebSessionId = sessionId;
+
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
+        var token = _jwtTokenGenerator.GenerateToken(user, LoginPlatform.Web, sessionId);
+        return (user, token);
     }
 }

@@ -1,0 +1,35 @@
+name: BE CI — Automated Test Suite (SEP490)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Run xUnit Component, Integration & NFR Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore BackEnd_Solution/TheEmptyRoom.Tests/TheEmptyRoom.Tests.csproj
+
+      - name: Build & Run All Automated Tests
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+        run: dotnet test BackEnd_Solution/TheEmptyRoom.Tests/TheEmptyRoom.Tests.csproj --configuration Release --no-restore --verbosity normal --logger "trx;LogFileName=test-results.trx"
+
+      - name: Upload Test Results Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sep490-be-test-results
+          path: BackEnd_Solution/TheEmptyRoom.Tests/TestResults/*.trx

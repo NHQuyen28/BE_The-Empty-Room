@@ -9,4 +9,9 @@ public class LoginRequest
 
     [Required(ErrorMessage = "Password is required.")]
     public string Password { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Login platform: "web" (default) or "game".
+    /// </summary>
+    public string? Platform { get; set; } = "web";
 }

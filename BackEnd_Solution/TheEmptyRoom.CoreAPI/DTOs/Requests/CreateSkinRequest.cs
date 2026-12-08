@@ -5,7 +5,7 @@ namespace TheEmptyRoom.CoreAPI.DTOs.Requests;
 public class CreateSkinRequest
 {
     [Required(ErrorMessage = "itemKey là bắt buộc.")]
-    [RegularExpression(@"^SKIN_[A-Z0-9_]+$", ErrorMessage = "itemKey phải bắt đầu bằng 'SKIN_' và viết hoa (VD: SKIN_PRIME_GOLD).")]
+    [RegularExpression(@"^[a-zA-Z0-9_-]{1,24}$", ErrorMessage = "itemKey chỉ được chứa chữ cái, số, dấu gạch dưới (_) hoặc gạch ngang (-), tối đa 24 ký tự (VD: kane, soldier, the_boss).")]
     public string ItemKey { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Tên Skin là bắt buộc.")]
@@ -13,18 +13,14 @@ public class CreateSkinRequest
 
     public string Category { get; set; } = "outfit";
 
-    [RegularExpression("^(standard|rare|epic|legendary|anomalous)$", ErrorMessage = "Độ hiếm không hợp lệ (standard, rare, epic, legendary, anomalous).")]
-    public string Rarity { get; set; } = "standard";
-
     [Range(0, 100000000, ErrorMessage = "Giá skin không hợp lệ.")]
     public decimal Price { get; set; }
 
     [Required(ErrorMessage = "Mô tả skin là bắt buộc.")]
     public string Description { get; set; } = string.Empty;
 
-    public string? Lore { get; set; }
     public string? ImageUrl { get; set; }
+    public List<string>? ImageUrls { get; set; }
     public string? ImagePlaceholderText { get; set; }
-    public List<string>? Features { get; set; }
     public string Status { get; set; } = "active";
 }

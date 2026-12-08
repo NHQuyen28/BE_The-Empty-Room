@@ -18,6 +18,7 @@ public class AdminDashboardService : IAdminDashboardService
 
     public async Task<DashboardKpisModel> GetKpisAsync()
     {
+        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var totalUsers = await _userRepository.GetTotalUsersCountAsync();
         var payingUsers = await _userRepository.GetPayingUsersCountAsync();
@@ -27,6 +28,7 @@ public class AdminDashboardService : IAdminDashboardService
         long successOrders = 0;
         long pendingOrders = 0;
         long cancelOrders = 0;
+        long failedOrders = 0;
 
         foreach (var payment in allPayments)
         {
@@ -42,6 +44,10 @@ public class AdminDashboardService : IAdminDashboardService
             else if (PaymentStatus.IsCancelled(payment.Status))
             {
                 cancelOrders++;
+            }
+            else if (PaymentStatus.IsFailed(payment.Status))
+            {
+                failedOrders++;
             }
         }
 
@@ -60,22 +66,43 @@ public class AdminDashboardService : IAdminDashboardService
                 Total = totalOrders,
                 Success = successOrders,
                 Pending = pendingOrders,
-                Cancel = cancelOrders
+                Cancel = cancelOrders,
+                Failed = failedOrders
             }
         };
     }
 
-    public async Task<DashboardChartsModel> GetChartsAsync()
+    public async Task<DashboardChartsModel> GetChartsAsync(int days = 7)
     {
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var allUsers = await _userRepository.GetAllAsync();
 
         var today = DateTime.UtcNow.Date;
+        DateTime startDate;
+
+        if (days > 0)
+        {
+            var clampedDays = Math.Min(days, 365);
+            startDate = today.AddDays(-(clampedDays - 1));
+        }
+        else
+        {
+            var dates = allPayments.Select(p => (p.PaidAt ?? p.CreatedAt).Date)
+                .Concat(allUsers.Select(u => u.CreatedAt.Date))
+                .Where(d => d <= today)
+                .ToList();
+
+            startDate = dates.Count > 0 ? dates.Min() : today.AddDays(-6);
+            if ((today - startDate).TotalDays > 364)
+            {
+                startDate = today.AddDays(-364);
+            }
+        }
+
         var dailyPoints = new List<DailyChartPointModel>();
 
-        for (int i = 6; i >= 0; i--)
+        for (var date = startDate; date <= today; date = date.AddDays(1))
         {
-            var date = today.AddDays(-i);
             var nextDate = date.AddDays(1);
             var dateStr = date.ToString("yyyy-MM-dd");
 
@@ -102,6 +129,7 @@ public class AdminDashboardService : IAdminDashboardService
 
     public async Task<List<RecentActivityModel>> GetActivitiesAsync(int limit = 10)
     {
+        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var recentPayments = await _paymentRepository.GetRecentPaymentsAsync(limit);
         var recentUsers = await _userRepository.GetRecentUsersAsync(limit);
 
@@ -110,8 +138,8 @@ public class AdminDashboardService : IAdminDashboardService
         foreach (var payment in recentPayments)
         {
             var isSuccess = PaymentStatus.IsSuccess(payment.Status);
-            var isPending = PaymentStatus.IsPending(payment.Status);
             var isCancel = PaymentStatus.IsCancelled(payment.Status);
+            var isFailed = PaymentStatus.IsFailed(payment.Status);
 
             string action;
             string detail;
@@ -128,8 +156,17 @@ public class AdminDashboardService : IAdminDashboardService
             else if (isCancel)
             {
                 action = $"Hủy đơn skin {payment.ItemName}";
-                detail = $"Đơn hàng #{payment.OrderCode} đã bị hủy";
+                detail = $"Đơn hàng #{payment.OrderCode} đã bị admin hủy";
                 statusText = "Đã hủy";
+                statusType = "warning";
+            }
+            else if (isFailed)
+            {
+                action = $"Giao dịch thất bại skin {payment.ItemName}";
+                detail = string.IsNullOrWhiteSpace(payment.Note)
+                    ? $"Đơn hàng #{payment.OrderCode} thanh toán thất bại"
+                    : $"Đơn hàng #{payment.OrderCode}: {payment.Note}";
+                statusText = "Thất bại";
                 statusType = "danger";
             }
             else

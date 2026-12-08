@@ -19,6 +19,7 @@ public class MongoDbContext
             _ => true);
     }
 
+    private readonly IMongoClient _client;
     private readonly IMongoDatabase _database;
     private readonly MongoDbSettings _settings;
     private readonly ILogger<MongoDbContext> _logger;
@@ -27,8 +28,8 @@ public class MongoDbContext
     {
         _settings = settings.Value;
         _logger = logger;
-        var client = new MongoClient(_settings.ConnectionString);
-        _database = client.GetDatabase(_settings.DatabaseName);
+        _client = new MongoClient(_settings.ConnectionString);
+        _database = _client.GetDatabase(_settings.DatabaseName);
         InitializeIndexes();
     }
 
@@ -43,6 +44,11 @@ public class MongoDbContext
 
     public IMongoCollection<NewsPost> NewsPosts =>
         _database.GetCollection<NewsPost>(_settings.NewsPostsCollectionName);
+
+    public IMongoCollection<OtpToken> OtpTokens =>
+        _database.GetCollection<OtpToken>(_settings.OtpTokensCollectionName);
+
+    public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
 
@@ -61,10 +67,18 @@ public class MongoDbContext
             var statusIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Status);
             var statusIndexModel = new CreateIndexModel<User>(statusIndexKeys, new CreateIndexOptions { Name = "ix_users_status" });
 
-            var resetTokenIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.ResetToken);
-            var resetTokenIndexModel = new CreateIndexModel<User>(resetTokenIndexKeys, new CreateIndexOptions { Name = "ix_users_reset_token", Sparse = true });
+            var pendingUsersTtlKeys = Builders<User>.IndexKeys.Ascending(u => u.CreatedAt);
+            var pendingUsersTtlOptions = new CreateIndexOptions<User>
+            {
+                Name = "ttl_users_pending_created_at",
+                ExpireAfter = TimeSpan.FromHours(24),
+                PartialFilterExpression = Builders<User>.Filter.And(
+                    Builders<User>.Filter.Eq(u => u.Status, "PENDING"),
+                    Builders<User>.Filter.Eq(u => u.IsEmailVerified, false))
+            };
+            var pendingUsersTtlModel = new CreateIndexModel<User>(pendingUsersTtlKeys, pendingUsersTtlOptions);
 
-            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, resetTokenIndexModel });
+            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, pendingUsersTtlModel });
         }
         catch (Exception ex)
         {
@@ -76,6 +90,9 @@ public class MongoDbContext
             var paymentOrderCodeIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.OrderCode);
             var paymentUserIdIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.UserId);
             var paymentStatusIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.Status);
+            var paymentStatusExpiryIndex = Builders<Models.Payment>.IndexKeys
+                .Ascending(p => p.Status)
+                .Ascending(p => p.ExpiryTime);
 
             Payments.Indexes.CreateMany(new[]
             {
@@ -87,8 +104,31 @@ public class MongoDbContext
                     new CreateIndexOptions { Name = "ix_payments_user_id" }),
                 new CreateIndexModel<Models.Payment>(
                     paymentStatusIndex,
-                    new CreateIndexOptions { Name = "ix_payments_status" })
+                    new CreateIndexOptions { Name = "ix_payments_status" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentStatusExpiryIndex,
+                    new CreateIndexOptions { Name = "ix_payments_status_expiry_time" })
             });
+
+            // Backfill expiryTime = createdAt + 5 minutes for legacy Payment documents missing expiryTime
+            var missingExpiryFilter = Builders<Models.Payment>.Filter.Or(
+                Builders<Models.Payment>.Filter.Exists("expiryTime", false),
+                Builders<Models.Payment>.Filter.Eq("expiryTime", MongoDB.Bson.BsonNull.Value));
+            var backfillPipeline = PipelineDefinition<Models.Payment, Models.Payment>.Create(new[]
+            {
+                new MongoDB.Bson.BsonDocument("$set", new MongoDB.Bson.BsonDocument(
+                    "expiryTime",
+                    new MongoDB.Bson.BsonDocument("$add", new MongoDB.Bson.BsonArray
+                    {
+                        new MongoDB.Bson.BsonDocument("$ifNull", new MongoDB.Bson.BsonArray
+                        {
+                            new MongoDB.Bson.BsonDocument("$ifNull", new MongoDB.Bson.BsonArray { "$createdAt", "$CreatedAt" }),
+                            "$$NOW"
+                        }),
+                        (long)Models.Payment.PendingDuration.TotalMilliseconds
+                    })))
+            });
+            Payments.UpdateMany(missingExpiryFilter, backfillPipeline);
         }
         catch (Exception ex)
         {
@@ -101,6 +141,17 @@ public class MongoDbContext
             Skins.Indexes.CreateOne(new CreateIndexModel<Skin>(
                 skinItemKeyIndex,
                 new CreateIndexOptions { Unique = true, Name = "ux_skins_item_key" }));
+
+            // Dọn các trường cũ không còn dùng trong collection Skins
+            Skins.UpdateMany(
+                Builders<Skin>.Filter.Or(
+                    Builders<Skin>.Filter.Exists("rarity", true),
+                    Builders<Skin>.Filter.Exists("features", true)
+                ),
+                Builders<Skin>.Update
+                    .Unset("rarity")
+                    .Unset("features")
+            );
         }
         catch (Exception ex)
         {
@@ -120,10 +171,45 @@ public class MongoDbContext
                 new CreateIndexModel<NewsPost>(newsStatusIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_status_pinned_createdat" }),
                 new CreateIndexModel<NewsPost>(newsCategoryIndexKeys, new CreateIndexOptions { Name = "ix_newsposts_category" })
             });
+
+            // Dọn các trường cũ không còn dùng trong collection NewsPosts
+            NewsPosts.UpdateMany(
+                Builders<NewsPost>.Filter.Or(
+                    Builders<NewsPost>.Filter.Exists("readTime", true),
+                    Builders<NewsPost>.Filter.Exists("subtitle", true),
+                    Builders<NewsPost>.Filter.Exists("lastEditedBy", true)
+                ),
+                Builders<NewsPost>.Update
+                    .Unset("readTime")
+                    .Unset("subtitle")
+                    .Unset("lastEditedBy")
+            );
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "NewsPosts index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var otpUserPurposeIndexKeys = Builders<OtpToken>.IndexKeys
+                .Ascending(t => t.UserId)
+                .Ascending(t => t.Purpose);
+            var otpTtlIndexKeys = Builders<OtpToken>.IndexKeys.Ascending(t => t.ExpiresAt);
+
+            OtpTokens.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<OtpToken>(
+                    otpUserPurposeIndexKeys,
+                    new CreateIndexOptions { Unique = true, Name = "ux_otptokens_userid_purpose" }),
+                new CreateIndexModel<OtpToken>(
+                    otpTtlIndexKeys,
+                    new CreateIndexOptions { ExpireAfter = TimeSpan.Zero, Name = "ttl_otptokens_expires_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "OtpTokens index creation skipped or encountered an issue.");
         }
     }
 }

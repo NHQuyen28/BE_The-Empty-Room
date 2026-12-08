@@ -67,21 +67,17 @@ public class NewsController : ControllerBase
         {
             Id = post.Id ?? string.Empty,
             Title = post.Title,
-            Subtitle = post.Subtitle,
             Category = post.Category,
             Author = post.Author,
             AuthorRole = post.AuthorRole,
-            ReadTime = post.ReadTime,
             Summary = post.Summary,
             BodyText = post.BodyText,
             ImageUrl = post.ImageUrl,
             Status = post.Status,
             Pinned = post.Pinned,
             ViewsCount = post.ViewsCount,
-            LastEditedBy = post.LastEditedBy,
             CreatedAt = post.CreatedAt,
-            UpdatedAt = post.UpdatedAt,
-            Date = post.CreatedAt.ToString("yyyy-MM-dd")
+            UpdatedAt = post.UpdatedAt
         };
     }
 }

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Data;
@@ -42,11 +43,20 @@ public class SkinRepository : ISkinRepository
         return await GetByKeyAsync(id);
     }
 
-    public async Task<Skin?> GetByKeyAsync(string itemKey)
+    private static BsonRegularExpression ExactCaseInsensitiveRegex(string value)
     {
-        return await _context.Skins
-            .Find(s => s.ItemKey == itemKey)
-            .FirstOrDefaultAsync();
+        return new BsonRegularExpression($"^{Regex.Escape(value.Trim())}$", "i");
+    }
+
+    public async Task<Skin?> GetByKeyAsync(string itemKey, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(itemKey)) return null;
+
+        var filter = Builders<Skin>.Filter.Regex(s => s.ItemKey, ExactCaseInsensitiveRegex(itemKey));
+        var query = session is not null
+            ? _context.Skins.Find(session, filter)
+            : _context.Skins.Find(filter);
+        return await query.FirstOrDefaultAsync();
     }
 
     public async Task<Skin> CreateAsync(Skin skin)
@@ -66,14 +76,21 @@ public class SkinRepository : ISkinRepository
         await _context.Skins.DeleteOneAsync(s => s.Id == id);
     }
 
-    public async Task IncrementSalesAsync(string itemKey, decimal amount)
+    public async Task IncrementSalesAsync(string itemKey, decimal amount, IClientSessionHandle? session = null)
     {
-        var filter = Builders<Skin>.Filter.Eq(s => s.ItemKey, itemKey);
+        var filter = Builders<Skin>.Filter.Regex(s => s.ItemKey, ExactCaseInsensitiveRegex(itemKey));
+        // Do NOT mutate UpdatedAt here: UpdatedAt tracks catalog/admin content changes for checkout OCC.
         var update = Builders<Skin>.Update
             .Inc(s => s.SalesCount, 1)
-            .Inc(s => s.Revenue, amount)
-            .Set(s => s.UpdatedAt, DateTime.UtcNow);
+            .Inc(s => s.Revenue, amount);
 
-        await _context.Skins.UpdateOneAsync(filter, update);
+        if (session is not null)
+        {
+            await _context.Skins.UpdateOneAsync(session, filter, update);
+        }
+        else
+        {
+            await _context.Skins.UpdateOneAsync(filter, update);
+        }
     }
 }

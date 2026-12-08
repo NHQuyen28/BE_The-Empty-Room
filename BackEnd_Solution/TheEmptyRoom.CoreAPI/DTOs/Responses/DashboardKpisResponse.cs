@@ -6,6 +6,7 @@ public class OrderStatusCountDto
     public long Success { get; set; }
     public long Pending { get; set; }
     public long Cancel { get; set; }
+    public long Failed { get; set; }
 }
 
 public class DashboardKpisResponse

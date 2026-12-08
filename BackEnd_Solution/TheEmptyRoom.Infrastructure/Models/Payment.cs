@@ -8,11 +8,15 @@ public static class PaymentStatus
     public const string Pending = "pending";
     public const string Paid = "success";
     public const string Cancelled = "cancel";
+    public const string Failed = "failed";
 
     // Legacy support
     public const string LegacyPending = "Pending";
     public const string LegacyPaid = "Paid";
     public const string LegacyCancelled = "Cancelled";
+    public const string LegacyFailed = "Failed";
+
+    public static readonly string[] PendingValues = { Pending, LegacyPending };
 
     public static bool IsSuccess(string? status) =>
         string.Equals(status, Paid, StringComparison.OrdinalIgnoreCase) ||
@@ -25,6 +29,13 @@ public static class PaymentStatus
     public static bool IsCancelled(string? status) =>
         string.Equals(status, Cancelled, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(status, LegacyCancelled, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsFailed(string? status) =>
+        string.Equals(status, Failed, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(status, LegacyFailed, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsTerminal(string? status) =>
+        IsSuccess(status) || IsCancelled(status) || IsFailed(status);
 }
 
 [BsonIgnoreExtraElements]
@@ -138,6 +149,8 @@ public class Payment
                     Status = PaymentStatus.Paid;
                 else if (string.Equals(value, "Cancelled", StringComparison.OrdinalIgnoreCase))
                     Status = PaymentStatus.Cancelled;
+                else if (string.Equals(value, "Failed", StringComparison.OrdinalIgnoreCase))
+                    Status = PaymentStatus.Failed;
                 else
                     Status = value.ToLowerInvariant();
             }
@@ -155,6 +168,8 @@ public class Payment
         set { if (!string.IsNullOrEmpty(value) && string.IsNullOrEmpty(TransactionRef)) TransactionRef = value; }
     }
 
+    public static readonly TimeSpan PendingDuration = TimeSpan.FromMinutes(5);
+
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
@@ -165,6 +180,21 @@ public class Payment
         get => null;
         set { if (value.HasValue && CreatedAt == default) CreatedAt = value.Value; }
     }
+
+    [BsonElement("expiryTime")]
+    public DateTime? ExpiryTime { get; set; }
+
+    [BsonElement("ExpiryTime")]
+    [BsonIgnoreIfNull]
+    private DateTime? LegacyExpiryTime
+    {
+        get => null;
+        set { if (value.HasValue && !ExpiryTime.HasValue) ExpiryTime = value.Value; }
+    }
+
+    public DateTime GetEffectiveExpiryTime() => ExpiryTime ?? CreatedAt.Add(PendingDuration);
+
+    public bool IsExpired(DateTime? utcNow = null) => (utcNow ?? DateTime.UtcNow) >= GetEffectiveExpiryTime();
 
     [BsonElement("paidAt")]
     public DateTime? PaidAt { get; set; }

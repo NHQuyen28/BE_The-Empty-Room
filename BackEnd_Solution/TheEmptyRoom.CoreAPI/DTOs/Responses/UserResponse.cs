@@ -11,6 +11,8 @@ public class UserResponse
     public string? Bio { get; set; }
     public string Role { get; set; } = "user";
     public string Status { get; set; } = "ACTIVE";
+    public bool IsWebOnline { get; set; }
+    public bool IsGameOnline { get; set; }
     public List<string> OwnedItemKeys { get; set; } = new();
     public decimal TotalSpent { get; set; }
     public int OrderCount { get; set; }

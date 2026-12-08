@@ -45,6 +45,7 @@ public class User
     public string Password { get; set; } = string.Empty;
 
     [BsonElement("bio")]
+    [BsonIgnoreIfNull]
     public string? Bio { get; set; }
 
     [BsonElement("role")]
@@ -55,6 +56,28 @@ public class User
 
     [BsonElement("isEmailVerified")]
     public bool IsEmailVerified { get; set; } = false;
+
+    [BsonElement("isWebOnline")]
+    public bool IsWebOnline { get; set; } = false;
+
+    [BsonElement("isGameOnline")]
+    public bool IsGameOnline { get; set; } = false;
+
+    [BsonElement("gameLastSeenAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? GameLastSeenAt { get; set; }
+
+    [BsonElement("webLastSeenAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? WebLastSeenAt { get; set; }
+
+    [BsonElement("activeGameSessionId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveGameSessionId { get; set; }
+
+    [BsonElement("activeWebSessionId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveWebSessionId { get; set; }
 
     [BsonElement("ownedItemKeys")]
     public List<string> OwnedItemKeys { get; set; } = new();
@@ -67,42 +90,13 @@ public class User
     public int OrderCount { get; set; } = 0;
 
     [BsonElement("banInfo")]
+    [BsonIgnoreIfNull]
     public UserBanInfo? BanInfo { get; set; }
 
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     [BsonElement("lastLogin")]
+    [BsonIgnoreIfNull]
     public DateTime? LastLogin { get; set; }
-
-    // OTP & Password Reset
-    [BsonElement("verificationOTP")]
-    public string? VerificationOTP { get; set; }
-
-    [BsonElement("verificationOTPExpiryTime")]
-    public DateTime? VerificationOTPExpiryTime { get; set; }
-
-    [BsonElement("resetPasswordOTP")]
-    public string? ResetPasswordOTP { get; set; }
-
-    [BsonElement("otpExpiryTime")]
-    public DateTime? OTPExpiryTime { get; set; }
-
-    [BsonElement("resetToken")]
-    public string? ResetToken { get; set; }
-
-    [BsonElement("resetTokenExpiry")]
-    public DateTime? ResetTokenExpiry { get; set; }
-
-    [BsonElement("lastResetPasswordOTPSentAt")]
-    public DateTime? LastResetPasswordOTPSentAt { get; set; }
-
-    [BsonElement("lastVerificationOTPSentAt")]
-    public DateTime? LastVerificationOTPSentAt { get; set; }
-
-    [BsonElement("verificationAttempts")]
-    public int VerificationAttempts { get; set; } = 0;
-
-    [BsonElement("resetPasswordAttempts")]
-    public int ResetPasswordAttempts { get; set; } = 0;
 }

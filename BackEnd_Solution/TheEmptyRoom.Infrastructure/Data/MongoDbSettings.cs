@@ -10,4 +10,5 @@ public class MongoDbSettings
     public string PaymentsCollectionName { get; set; } = "Payments";
     public string SkinsCollectionName { get; set; } = "Skins";
     public string NewsPostsCollectionName { get; set; } = "NewsPosts";
+    public string OtpTokensCollectionName { get; set; } = "OtpTokens";
 }

@@ -44,6 +44,8 @@ public class UsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail("User not found."));
         }
 
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
         var response = new UserResponse
         {
             Id = user.Id ?? string.Empty,
@@ -53,6 +55,8 @@ public class UsersController : ControllerBase
             Bio = user.Bio,
             Role = user.Role,
             Status = user.Status,
+            IsWebOnline = user.IsWebOnline,
+            IsGameOnline = user.IsGameOnline,
             OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
             TotalSpent = user.TotalSpent,
             OrderCount = user.OrderCount,
@@ -101,6 +105,8 @@ public class UsersController : ControllerBase
                 Bio = updatedUser.Bio,
                 Role = updatedUser.Role,
                 Status = updatedUser.Status,
+                IsWebOnline = updatedUser.IsWebOnline,
+                IsGameOnline = updatedUser.IsGameOnline,
                 OwnedItemKeys = updatedUser.OwnedItemKeys ?? new List<string>(),
                 TotalSpent = updatedUser.TotalSpent,
                 OrderCount = updatedUser.OrderCount,
@@ -175,6 +181,8 @@ public class UsersController : ControllerBase
             Email = u.Id == currentUserId ? u.Email : string.Empty,
             Role = u.Role,
             Status = u.Status,
+            IsWebOnline = u.IsWebOnline,
+            IsGameOnline = u.IsGameOnline,
             CreatedAt = u.CreatedAt,
             LastLogin = u.LastLogin
         }).ToList();
@@ -211,6 +219,8 @@ public class UsersController : ControllerBase
             Email = user.Id == currentUserId ? user.Email : string.Empty,
             Role = user.Role,
             Status = user.Status,
+            IsWebOnline = user.IsWebOnline,
+            IsGameOnline = user.IsGameOnline,
             OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
             TotalSpent = user.TotalSpent,
             OrderCount = user.OrderCount,

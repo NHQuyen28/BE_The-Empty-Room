@@ -1,3 +1,4 @@
+using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Models;
 
 namespace TheEmptyRoom.Infrastructure.Interfaces;
@@ -6,7 +7,7 @@ public interface IUserRepository
 {
     Task<List<User>> GetAllAsync();
     Task<List<User>> GetAllAsync(int page, int pageSize);
-    Task<User?> GetByIdAsync(string id);
+    Task<User?> GetByIdAsync(string id, IClientSessionHandle? session = null);
     Task<User?> GetByUsernameAsync(string username);
     Task<User?> GetByEmailAsync(string email);
     Task<User?> GetByUsernameOrEmailAsync(string identifier);
@@ -14,9 +15,16 @@ public interface IUserRepository
     Task<bool> ExistsByEmailAsync(string email);
     Task<User> CreateAsync(User user);
     Task UpdateAsync(User user);
+    Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null);
+    Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null);
+    Task SetOfflineAsync(string userId, string platform, string? sessionId = null);
+    Task<bool> UpdateHeartbeatAsync(string userId, string platform, string? sessionId, DateTime timestamp);
+    Task<bool> IsSessionActiveAsync(string userId, string platform, string sessionId);
     Task DeleteAsync(string id);
-    Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0);
+    Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null);
     Task<bool> HasItemAsync(string userId, string itemKey);
+    Task<long> EnsureDefaultSkinForAllUsersAsync(string defaultItemKey = DefaultSkins.DefaultCharacterId);
+    Task<bool> EnsureUserHasDefaultSkinAsync(User user, string defaultItemKey = DefaultSkins.DefaultCharacterId);
     Task<(List<User> Items, long TotalCount)> GetUsersAsync(int page, int limit, string? search = null, string? status = null);
     Task<long> GetTotalUsersCountAsync();
     Task<long> GetPayingUsersCountAsync();

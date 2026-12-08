@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
@@ -19,6 +21,8 @@ public static class ServiceCollectionExtensions
         services.Configure<MongoDbSettings>(
             configuration.GetSection(MongoDbSettings.SectionName));
         services.AddSingleton<MongoDbContext>();
+        services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
+        services.AddHostedService<PaymentExpiryBackgroundService>();
 
         services.Configure<PayOSSettings>(
             configuration.GetSection(PayOSSettings.SectionName));
@@ -33,8 +37,18 @@ public static class ServiceCollectionExtensions
             });
         });
 
+        // Gemini / Pangea AI Configuration
+        services.Configure<GeminiSettings>(
+            configuration.GetSection(GeminiSettings.SectionName));
+        services.AddHttpClient<IPangeaAiService, PangeaAiService>();
+
+        // Cloudinary Image Storage Configuration
+        services.Configure<CloudinarySettings>(
+            configuration.GetSection(CloudinarySettings.SectionName));
+
         // Repositories & Services
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
         services.AddScoped<ISkinRepository, SkinRepository>();
@@ -91,6 +105,29 @@ public static class ServiceCollectionExtensions
                 ValidAudience = jwtSettings.Audience,
                 IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secretKey)),
                 ClockSkew = TimeSpan.Zero
+            };
+            options.Events = new JwtBearerEvents
+            {
+                OnTokenValidated = async context =>
+                {
+                    var userId = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+                    var platform = context.Principal?.FindFirstValue("platform");
+                    var sessionId = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti);
+
+                    if (string.IsNullOrWhiteSpace(userId) ||
+                        string.IsNullOrWhiteSpace(platform) ||
+                        string.IsNullOrWhiteSpace(sessionId))
+                    {
+                        return;
+                    }
+
+                    var userRepo = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
+                    var isActive = await userRepo.IsSessionActiveAsync(userId, platform, sessionId);
+                    if (!isActive)
+                    {
+                        context.Fail("SESSION_REVOKED");
+                    }
+                }
             };
         });
 

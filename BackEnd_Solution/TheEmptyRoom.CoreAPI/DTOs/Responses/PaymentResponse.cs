@@ -20,6 +20,7 @@ public class PaymentResponse
     public string? TransactionRef { get; set; }
     public string Status { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ExpiryTime { get; set; }
     public DateTime? PaidAt { get; set; }
     public string? Note { get; set; }
 }
