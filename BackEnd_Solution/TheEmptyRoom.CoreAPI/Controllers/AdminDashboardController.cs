@@ -35,7 +35,8 @@ public class AdminDashboardController : ControllerBase
                 Total = model.OrderStats.Total,
                 Success = model.OrderStats.Success,
                 Pending = model.OrderStats.Pending,
-                Cancel = model.OrderStats.Cancel
+                Cancel = model.OrderStats.Cancel,
+                Failed = model.OrderStats.Failed
             }
         };
 

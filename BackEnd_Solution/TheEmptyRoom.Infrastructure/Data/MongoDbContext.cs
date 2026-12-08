@@ -19,6 +19,7 @@ public class MongoDbContext
             _ => true);
     }
 
+    private readonly IMongoClient _client;
     private readonly IMongoDatabase _database;
     private readonly MongoDbSettings _settings;
     private readonly ILogger<MongoDbContext> _logger;
@@ -27,8 +28,8 @@ public class MongoDbContext
     {
         _settings = settings.Value;
         _logger = logger;
-        var client = new MongoClient(_settings.ConnectionString);
-        _database = client.GetDatabase(_settings.DatabaseName);
+        _client = new MongoClient(_settings.ConnectionString);
+        _database = _client.GetDatabase(_settings.DatabaseName);
         InitializeIndexes();
     }
 
@@ -46,6 +47,8 @@ public class MongoDbContext
 
     public IMongoCollection<OtpToken> OtpTokens =>
         _database.GetCollection<OtpToken>(_settings.OtpTokensCollectionName);
+
+    public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
 
@@ -87,6 +90,9 @@ public class MongoDbContext
             var paymentOrderCodeIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.OrderCode);
             var paymentUserIdIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.UserId);
             var paymentStatusIndex = Builders<Models.Payment>.IndexKeys.Ascending(p => p.Status);
+            var paymentStatusExpiryIndex = Builders<Models.Payment>.IndexKeys
+                .Ascending(p => p.Status)
+                .Ascending(p => p.ExpiryTime);
 
             Payments.Indexes.CreateMany(new[]
             {
@@ -98,8 +104,31 @@ public class MongoDbContext
                     new CreateIndexOptions { Name = "ix_payments_user_id" }),
                 new CreateIndexModel<Models.Payment>(
                     paymentStatusIndex,
-                    new CreateIndexOptions { Name = "ix_payments_status" })
+                    new CreateIndexOptions { Name = "ix_payments_status" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentStatusExpiryIndex,
+                    new CreateIndexOptions { Name = "ix_payments_status_expiry_time" })
             });
+
+            // Backfill expiryTime = createdAt + 5 minutes for legacy Payment documents missing expiryTime
+            var missingExpiryFilter = Builders<Models.Payment>.Filter.Or(
+                Builders<Models.Payment>.Filter.Exists("expiryTime", false),
+                Builders<Models.Payment>.Filter.Eq("expiryTime", MongoDB.Bson.BsonNull.Value));
+            var backfillPipeline = PipelineDefinition<Models.Payment, Models.Payment>.Create(new[]
+            {
+                new MongoDB.Bson.BsonDocument("$set", new MongoDB.Bson.BsonDocument(
+                    "expiryTime",
+                    new MongoDB.Bson.BsonDocument("$add", new MongoDB.Bson.BsonArray
+                    {
+                        new MongoDB.Bson.BsonDocument("$ifNull", new MongoDB.Bson.BsonArray
+                        {
+                            new MongoDB.Bson.BsonDocument("$ifNull", new MongoDB.Bson.BsonArray { "$createdAt", "$CreatedAt" }),
+                            "$$NOW"
+                        }),
+                        (long)Models.Payment.PendingDuration.TotalMilliseconds
+                    })))
+            });
+            Payments.UpdateMany(missingExpiryFilter, backfillPipeline);
         }
         catch (Exception ex)
         {

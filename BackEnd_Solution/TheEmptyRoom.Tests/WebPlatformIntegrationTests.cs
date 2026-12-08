@@ -472,15 +472,26 @@ public class WebPlatformIntegrationTests
         using var factory = new WebPlatformTestFactory();
         factory.SeedUser("admin_tr16", "atr16@ter.com", "AdminPass123!", role: "admin");
         var buyer = factory.SeedUser("buyer_tr16", "btr16@ter.com", "Password123!");
-        var pendingOrder = factory.SeedPayment(buyer.Id!, orderCode: 555001, status: PaymentStatus.Pending);
+        var pendingForGatewayAbort = factory.SeedPayment(buyer.Id!, orderCode: 555001, status: PaymentStatus.Pending);
+        var pendingForAdminCancel = factory.SeedPayment(buyer.Id!, orderCode: 555003, status: PaymentStatus.Pending);
         var paidOrder = factory.SeedPayment(buyer.Id!, orderCode: 555002, status: PaymentStatus.Paid);
         var client = factory.CreateClient();
         var adminToken = await LoginAndGetTokenAsync(client, "admin_tr16", "AdminPass123!");
 
-        // pending -> cancel via callback
-        var cancelCb = await client.GetAsync($"/api/payments/cancel?orderCode={pendingOrder.OrderCode}");
+        // pending -> failed via PayOS user cancel callback (transaction failed, NOT admin cancel)
+        var cancelCb = await client.GetAsync($"/api/payments/cancel?orderCode={pendingForGatewayAbort.OrderCode}");
         Assert.Equal(HttpStatusCode.OK, cancelCb.StatusCode);
-        Assert.Equal(PaymentStatus.Cancelled, (await factory.Payments.GetByOrderCodeAsync(pendingOrder.OrderCode))!.Status);
+        Assert.Equal(PaymentStatus.Failed, (await factory.Payments.GetByOrderCodeAsync(pendingForGatewayAbort.OrderCode))!.Status);
+
+        // pending -> cancel via Admin manual cancel
+        var adminCancelPending = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/admin/store/orders/{pendingForAdminCancel.Id}/cancel", adminToken));
+        Assert.Equal(HttpStatusCode.OK, adminCancelPending.StatusCode);
+        Assert.Equal(PaymentStatus.Cancelled, (await factory.Payments.GetByOrderCodeAsync(pendingForAdminCancel.OrderCode))!.Status);
+
+        // failed -> admin cancel rejected (404) — terminal state is immutable
+        var cancelFailed = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/admin/store/orders/{pendingForGatewayAbort.Id}/cancel", adminToken));
+        Assert.Equal(HttpStatusCode.NotFound, cancelFailed.StatusCode);
+        Assert.Equal(PaymentStatus.Failed, (await factory.Payments.GetByOrderCodeAsync(pendingForGatewayAbort.OrderCode))!.Status);
 
         // success/Paid -> cancel rejected (404)
         var cancelPaid = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/admin/store/orders/{paidOrder.Id}/cancel", adminToken));

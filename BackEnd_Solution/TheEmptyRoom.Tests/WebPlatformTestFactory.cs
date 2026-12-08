@@ -6,8 +6,10 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MongoDB.Bson;
+using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
+using TheEmptyRoom.Infrastructure.Repositories;
 using TheEmptyRoom.Infrastructure.Ultilities;
 
 namespace TheEmptyRoom.Tests;
@@ -25,6 +27,12 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     public InMemorySkinRepository Skins { get; } = new();
     public InMemoryNewsRepository News { get; } = new();
     public InMemoryFileStorageService FileStorage { get; } = new();
+    public InMemoryMongoTransactionRunner TransactionRunner { get; }
+
+    public WebPlatformTestFactory()
+    {
+        TransactionRunner = new InMemoryMongoTransactionRunner(Payments, Users, Skins);
+    }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
@@ -69,6 +77,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.RemoveAll<ISkinRepository>();
             services.RemoveAll<INewsRepository>();
             services.RemoveAll<IFileStorageService>();
+            services.RemoveAll<IMongoTransactionRunner>();
             services.RemoveAll<EmailSender>();
 
             services.AddSingleton<IUserRepository>(Users);
@@ -77,6 +86,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.AddSingleton<ISkinRepository>(Skins);
             services.AddSingleton<INewsRepository>(News);
             services.AddSingleton<IFileStorageService>(FileStorage);
+            services.AddSingleton<IMongoTransactionRunner>(TransactionRunner);
             services.AddTransient<EmailSender>(sp => new NoOpEmailSender(sp.GetRequiredService<IConfiguration>()));
         });
     }
@@ -150,8 +160,16 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
         return post;
     }
 
-    public Payment SeedPayment(string userId, long orderCode, string itemKey = "soldier", decimal amount = 50000, string status = "pending")
+    public Payment SeedPayment(
+        string userId,
+        long orderCode,
+        string itemKey = "soldier",
+        decimal amount = 50000,
+        string status = "pending",
+        DateTime? createdAt = null,
+        DateTime? expiryTime = null)
     {
+        var created = createdAt ?? DateTime.UtcNow;
         var payment = new Payment
         {
             Id = ObjectId.GenerateNewId().ToString(),
@@ -164,7 +182,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             Amount = amount,
             PaymentGateway = "PayOS",
             Status = status,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = created,
+            ExpiryTime = expiryTime ?? created.Add(Payment.PendingDuration)
         };
         Payments.Seed(payment);
         return payment;
@@ -215,7 +234,7 @@ public class InMemoryUserRepository : IUserRepository
     public Task<List<User>> GetAllAsync(int page, int pageSize) =>
         Task.FromResult(_store.Values.Skip((page - 1) * pageSize).Take(pageSize).ToList());
 
-    public Task<User?> GetByIdAsync(string id) =>
+    public Task<User?> GetByIdAsync(string id, IClientSessionHandle? session = null) =>
         Task.FromResult(_store.TryGetValue(id, out var u) ? u : null);
 
     public Task<User?> GetByUsernameAsync(string username) =>
@@ -351,18 +370,36 @@ public class InMemoryUserRepository : IUserRepository
         return Task.CompletedTask;
     }
 
-    public Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0)
+    public Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null)
     {
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
         u.OwnedItemKeys ??= new List<string>();
-        if (!u.OwnedItemKeys.Contains(itemKey, StringComparer.OrdinalIgnoreCase))
+        var normalizedKey = itemKey.Trim().ToLowerInvariant();
+        if (!u.OwnedItemKeys.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
         {
-            u.OwnedItemKeys.Add(itemKey);
-            u.TotalSpent += spentAmount;
-            u.OrderCount++;
-            return Task.FromResult(true);
+            u.OwnedItemKeys.Add(normalizedKey);
         }
-        return Task.FromResult(false);
+        u.TotalSpent += spentAmount;
+        u.OrderCount++;
+        return Task.FromResult(true);
+    }
+
+    internal Dictionary<string, (List<string> Owned, decimal Spent, int Orders)> CreateSnapshot() =>
+        _store.ToDictionary(
+            kv => kv.Key,
+            kv => (new List<string>(kv.Value.OwnedItemKeys ?? new List<string>()), kv.Value.TotalSpent, kv.Value.OrderCount));
+
+    internal void RestoreSnapshot(Dictionary<string, (List<string> Owned, decimal Spent, int Orders)> snapshot)
+    {
+        foreach (var (id, state) in snapshot)
+        {
+            if (_store.TryGetValue(id, out var u))
+            {
+                u.OwnedItemKeys = new List<string>(state.Owned);
+                u.TotalSpent = state.Spent;
+                u.OrderCount = state.Orders;
+            }
+        }
     }
 
     public Task<bool> HasItemAsync(string userId, string itemKey) =>
@@ -445,16 +482,21 @@ public class InMemoryOtpTokenRepository : IOtpTokenRepository
 public class InMemoryPaymentRepository : IPaymentRepository
 {
     private readonly ConcurrentDictionary<long, Payment> _store = new();
+    private readonly object _lock = new();
 
     public void Seed(Payment payment)
     {
         payment.Id ??= ObjectId.GenerateNewId().ToString();
+        if (payment.CreatedAt == default) payment.CreatedAt = DateTime.UtcNow;
+        payment.ExpiryTime ??= payment.CreatedAt.Add(Payment.PendingDuration);
         _store[payment.OrderCode] = payment;
     }
 
-    public Task<Payment> CreateAsync(Payment payment)
+    public Task<Payment> CreateAsync(Payment payment, IClientSessionHandle? session = null)
     {
         payment.Id ??= ObjectId.GenerateNewId().ToString();
+        if (payment.CreatedAt == default) payment.CreatedAt = DateTime.UtcNow;
+        payment.ExpiryTime ??= payment.CreatedAt.Add(Payment.PendingDuration);
         _store[payment.OrderCode] = payment;
         return Task.FromResult(payment);
     }
@@ -462,7 +504,7 @@ public class InMemoryPaymentRepository : IPaymentRepository
     public Task<Payment?> GetByIdAsync(string id) =>
         Task.FromResult(_store.Values.FirstOrDefault(p => p.Id == id));
 
-    public Task<Payment?> GetByOrderCodeAsync(long orderCode) =>
+    public Task<Payment?> GetByOrderCodeAsync(long orderCode, IClientSessionHandle? session = null) =>
         Task.FromResult(_store.TryGetValue(orderCode, out var p) ? p : null);
 
     public Task<Payment?> GetByOrderCodeForUserAsync(long orderCode, string userId) =>
@@ -471,44 +513,118 @@ public class InMemoryPaymentRepository : IPaymentRepository
     public Task<List<Payment>> GetByUserIdAsync(string userId) =>
         Task.FromResult(_store.Values.Where(p => p.UserId == userId).ToList());
 
-    public Task<bool> MarkPaidAsync(long orderCode, string? reference)
+    public Task<bool> MarkPaidAsync(long orderCode, string? reference, string? note = null, IClientSessionHandle? session = null)
     {
-        if (!_store.TryGetValue(orderCode, out var p) || PaymentStatus.IsSuccess(p.Status)) return Task.FromResult(false);
-        p.Status = PaymentStatus.Paid;
-        p.TransactionRef = reference;
-        p.PaidAt = DateTime.UtcNow;
-        return Task.FromResult(true);
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(orderCode, out var p) || !PaymentStatus.IsPending(p.Status))
+                return Task.FromResult(false);
+
+            p.Status = PaymentStatus.Paid;
+            p.TransactionRef = reference;
+            p.PaidAt = DateTime.UtcNow;
+            if (!string.IsNullOrWhiteSpace(note)) p.Note = note;
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<bool> MarkFailedAsync(long orderCode, string? note = null, IClientSessionHandle? session = null)
+    {
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(orderCode, out var p) || !PaymentStatus.IsPending(p.Status))
+                return Task.FromResult(false);
+
+            p.Status = PaymentStatus.Failed;
+            p.Note = string.IsNullOrWhiteSpace(note) ? "Giao dịch thanh toán thất bại" : note;
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<bool> ExpireIfPastDueAsync(long orderCode, DateTime utcNow, IClientSessionHandle? session = null)
+    {
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(orderCode, out var p) || !PaymentStatus.IsPending(p.Status) || !p.IsExpired(utcNow))
+                return Task.FromResult(false);
+
+            p.Status = PaymentStatus.Failed;
+            p.Note = PaymentRepository.ExpiredNote;
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<long> ExpirePendingPaymentsAsync(DateTime utcNow, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            long count = 0;
+            foreach (var p in _store.Values)
+            {
+                if (PaymentStatus.IsPending(p.Status) && p.IsExpired(utcNow))
+                {
+                    p.Status = PaymentStatus.Failed;
+                    p.Note = PaymentRepository.ExpiredNote;
+                    count++;
+                }
+            }
+            return Task.FromResult(count);
+        }
     }
 
     public Task<bool> UpdateCheckoutDetailsAsync(long orderCode, string checkoutUrl, string? paymentLinkId, string? qrCode = null)
     {
-        if (!_store.TryGetValue(orderCode, out var p)) return Task.FromResult(false);
-        p.CheckoutUrl = checkoutUrl;
-        p.PaymentLinkId = paymentLinkId;
-        p.QrCode = qrCode;
-        return Task.FromResult(true);
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(orderCode, out var p) || !PaymentStatus.IsPending(p.Status))
+                return Task.FromResult(false);
+
+            p.CheckoutUrl = checkoutUrl;
+            p.PaymentLinkId = paymentLinkId;
+            p.QrCode = qrCode;
+            return Task.FromResult(true);
+        }
     }
 
     public Task<bool> UpdateStatusAsync(long orderCode, string status)
     {
-        if (!_store.TryGetValue(orderCode, out var p)) return Task.FromResult(false);
-        p.Status = status;
-        return Task.FromResult(true);
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(orderCode, out var p) || !PaymentStatus.IsPending(p.Status))
+                return Task.FromResult(false);
+
+            p.Status = status;
+            return Task.FromResult(true);
+        }
     }
 
     public Task<bool> CancelOrderAsync(string idOrOrderCode, string? note = null)
     {
-        var payment = _store.Values.FirstOrDefault(p => p.Id == idOrOrderCode || p.OrderCode.ToString() == idOrOrderCode);
-        if (payment == null || !PaymentStatus.IsPending(payment.Status)) return Task.FromResult(false);
-        payment.Status = PaymentStatus.Cancelled;
-        payment.Note = note;
-        return Task.FromResult(true);
+        lock (_lock)
+        {
+            var payment = _store.Values.FirstOrDefault(p => p.Id == idOrOrderCode || p.OrderCode.ToString() == idOrOrderCode);
+            if (payment == null || !PaymentStatus.IsPending(payment.Status))
+                return Task.FromResult(false);
+
+            var utcNow = DateTime.UtcNow;
+            if (payment.IsExpired(utcNow))
+            {
+                payment.Status = PaymentStatus.Failed;
+                payment.Note = PaymentRepository.ExpiredNote;
+                return Task.FromResult(false);
+            }
+
+            payment.Status = PaymentStatus.Cancelled;
+            payment.Note = note ?? "Hủy đơn bởi Admin";
+            return Task.FromResult(true);
+        }
     }
 
     public Task<(List<Payment> Items, long TotalCount)> GetOrdersAsync(int page, int limit, string? search = null, string? status = null)
     {
         IEnumerable<Payment> q = _store.Values;
-        if (!string.IsNullOrWhiteSpace(status)) q = q.Where(p => string.Equals(p.Status, status, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
+            q = q.Where(p => string.Equals(p.Status, status, StringComparison.OrdinalIgnoreCase));
         var list = q.ToList();
         return Task.FromResult((list.Skip((page - 1) * limit).Take(limit).ToList(), (long)list.Count));
     }
@@ -517,6 +633,33 @@ public class InMemoryPaymentRepository : IPaymentRepository
         Task.FromResult(_store.Values.OrderByDescending(p => p.CreatedAt).Take(limit).ToList());
 
     public Task<List<Payment>> GetAllPaymentsAsync() => Task.FromResult(_store.Values.ToList());
+
+    internal Dictionary<long, (string Status, string? Ref, DateTime? PaidAt, string? Note)> CreateSnapshot() =>
+        _store.ToDictionary(kv => kv.Key, kv => (kv.Value.Status, kv.Value.TransactionRef, kv.Value.PaidAt, kv.Value.Note));
+
+    internal void RestoreSnapshot(Dictionary<long, (string Status, string? Ref, DateTime? PaidAt, string? Note)> snapshot)
+    {
+        lock (_lock)
+        {
+            foreach (var key in _store.Keys.ToList())
+            {
+                if (!snapshot.ContainsKey(key))
+                {
+                    _store.TryRemove(key, out _);
+                }
+            }
+            foreach (var (code, state) in snapshot)
+            {
+                if (_store.TryGetValue(code, out var p))
+                {
+                    p.Status = state.Status;
+                    p.TransactionRef = state.Ref;
+                    p.PaidAt = state.PaidAt;
+                    p.Note = state.Note;
+                }
+            }
+        }
+    }
 }
 
 public class InMemorySkinRepository : ISkinRepository
@@ -541,7 +684,7 @@ public class InMemorySkinRepository : ISkinRepository
     public Task<Skin?> GetByIdAsync(string id) =>
         Task.FromResult(_store.TryGetValue(id, out var s) ? s : null);
 
-    public Task<Skin?> GetByKeyAsync(string itemKey) =>
+    public Task<Skin?> GetByKeyAsync(string itemKey, IClientSessionHandle? session = null) =>
         Task.FromResult(_store.Values.FirstOrDefault(s => string.Equals(s.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase)));
 
     public Task<Skin> CreateAsync(Skin skin)
@@ -563,11 +706,89 @@ public class InMemorySkinRepository : ISkinRepository
         return Task.CompletedTask;
     }
 
-    public Task IncrementSalesAsync(string itemKey, decimal amount)
+    public Task IncrementSalesAsync(string itemKey, decimal amount, IClientSessionHandle? session = null)
     {
         var s = _store.Values.FirstOrDefault(x => string.Equals(x.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase));
         if (s != null) { s.SalesCount++; s.Revenue += amount; }
         return Task.CompletedTask;
+    }
+
+    internal Dictionary<string, (int SalesCount, decimal Revenue)> CreateSnapshot() =>
+        _store.ToDictionary(kv => kv.Key, kv => (kv.Value.SalesCount, kv.Value.Revenue));
+
+    internal void RestoreSnapshot(Dictionary<string, (int SalesCount, decimal Revenue)> snapshot)
+    {
+        foreach (var (id, state) in snapshot)
+        {
+            if (_store.TryGetValue(id, out var s))
+            {
+                s.SalesCount = state.SalesCount;
+                s.Revenue = state.Revenue;
+            }
+        }
+    }
+}
+
+public class InMemoryMongoTransactionRunner : IMongoTransactionRunner
+{
+    private readonly InMemoryPaymentRepository _payments;
+    private readonly InMemoryUserRepository _users;
+    private readonly InMemorySkinRepository _skins;
+    private readonly SemaphoreSlim _mutex = new(1, 1);
+
+    public int ExecutionCount { get; private set; }
+    public int RollbackCount { get; private set; }
+
+    public InMemoryMongoTransactionRunner(
+        InMemoryPaymentRepository payments,
+        InMemoryUserRepository users,
+        InMemorySkinRepository skins)
+    {
+        _payments = payments;
+        _users = users;
+        _skins = skins;
+    }
+
+    public async Task<T> ExecuteInTransactionAsync<T>(
+        Func<IClientSessionHandle?, CancellationToken, Task<T>> operation,
+        CancellationToken cancellationToken = default)
+    {
+        await _mutex.WaitAsync(cancellationToken);
+        try
+        {
+            ExecutionCount++;
+            var paymentSnap = _payments.CreateSnapshot();
+            var userSnap = _users.CreateSnapshot();
+            var skinSnap = _skins.CreateSnapshot();
+
+            try
+            {
+                return await operation(null, cancellationToken);
+            }
+            catch
+            {
+                RollbackCount++;
+                _payments.RestoreSnapshot(paymentSnap);
+                _users.RestoreSnapshot(userSnap);
+                _skins.RestoreSnapshot(skinSnap);
+                throw;
+            }
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task ExecuteInTransactionAsync(
+        Func<IClientSessionHandle?, CancellationToken, Task> operation,
+        CancellationToken cancellationToken = default)
+    {
+        await ExecuteInTransactionAsync<bool>(async (s, ct) =>
+        {
+            await operation(s, ct);
+            return true;
+        }, cancellationToken);
     }
 }
 

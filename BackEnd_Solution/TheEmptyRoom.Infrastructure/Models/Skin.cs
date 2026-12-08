@@ -55,4 +55,35 @@ public class Skin
 
     [BsonElement("updatedAt")]
     public DateTime? UpdatedAt { get; set; }
+
+    public const string ChangedOrUnavailableMessage =
+        "Thông tin hoặc trạng thái trang phục đã thay đổi. Vui lòng tải lại trang trước khi thanh toán.";
+
+    public DateTime GetEffectiveUpdatedAtUtc() => NormalizeToUtc(UpdatedAt ?? CreatedAt);
+
+    public bool IsActiveForPurchase() =>
+        string.Equals(Status, "active", StringComparison.OrdinalIgnoreCase);
+
+    public bool HasChangedSince(decimal? expectedPrice, DateTime? expectedUpdatedAt)
+    {
+        if (expectedPrice.HasValue && expectedPrice.Value != Price)
+            return true;
+
+        if (expectedUpdatedAt.HasValue)
+        {
+            var actualUtc = GetEffectiveUpdatedAtUtc();
+            var expectedUtc = NormalizeToUtc(expectedUpdatedAt.Value);
+            if (Math.Abs((actualUtc - expectedUtc).TotalSeconds) > 1)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static DateTime NormalizeToUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+    };
 }

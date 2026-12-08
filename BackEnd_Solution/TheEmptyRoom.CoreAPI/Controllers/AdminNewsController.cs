@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
@@ -14,10 +15,12 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class AdminNewsController : ControllerBase
 {
     private readonly INewsRepository _newsRepository;
+    private readonly IMemoryCache? _cache;
 
-    public AdminNewsController(INewsRepository newsRepository)
+    public AdminNewsController(INewsRepository newsRepository, IMemoryCache? cache = null)
     {
         _newsRepository = newsRepository;
+        _cache = cache;
     }
 
     [HttpGet]
@@ -67,6 +70,7 @@ public class AdminNewsController : ControllerBase
         };
 
         var created = await _newsRepository.CreateAsync(post);
+        InvalidatePublicNewsCache(created.Category);
         return StatusCode(StatusCodes.Status201Created, ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(created), "Bài viết đã được tạo thành công."));
     }
 
@@ -81,6 +85,7 @@ public class AdminNewsController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"Bài viết với ID '{id}' không tồn tại."));
         }
 
+        var previousCategory = post.Category;
         if (!string.IsNullOrWhiteSpace(request.Title)) post.Title = request.Title;
         if (!string.IsNullOrWhiteSpace(request.Category)) post.Category = request.Category.ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(request.Author)) post.Author = request.Author;
@@ -94,6 +99,7 @@ public class AdminNewsController : ControllerBase
         post.UpdatedAt = DateTime.UtcNow;
 
         await _newsRepository.UpdateAsync(post);
+        InvalidatePublicNewsCache(previousCategory, post.Category);
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), "Bài viết đã được cập nhật thành công."));
     }
 
@@ -111,6 +117,7 @@ public class AdminNewsController : ControllerBase
         var targetPinned = request?.Pinned ?? !post.Pinned;
         await _newsRepository.UpdatePinStatusAsync(id, targetPinned);
         post.Pinned = targetPinned;
+        InvalidatePublicNewsCache(post.Category);
 
         var message = targetPinned ? "Đã ghim bài viết lên đầu trang chủ." : "Đã bỏ ghim bài viết.";
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), message));
@@ -139,6 +146,7 @@ public class AdminNewsController : ControllerBase
 
         await _newsRepository.UpdateStatusAsync(id, targetStatus);
         post.Status = targetStatus;
+        InvalidatePublicNewsCache(post.Category);
 
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), $"Trạng thái bài viết đã chuyển sang '{targetStatus}'."));
     }
@@ -155,7 +163,35 @@ public class AdminNewsController : ControllerBase
         }
 
         await _newsRepository.DeleteAsync(id);
+        InvalidatePublicNewsCache(post.Category);
         return Ok(ApiResponse<object>.Ok(null, $"Đã xóa bài viết '{post.Title}'."));
+    }
+
+    private void InvalidatePublicNewsCache(params string?[] categories)
+    {
+        if (_cache == null) return;
+
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ter_public_news_all",
+            "ter_public_news_patch",
+            "ter_public_news_devlog",
+            "ter_public_news_incident",
+            "ter_public_news_community"
+        };
+
+        foreach (var category in categories)
+        {
+            if (!string.IsNullOrWhiteSpace(category))
+            {
+                keys.Add($"ter_public_news_{category.Trim().ToLowerInvariant()}");
+            }
+        }
+
+        foreach (var key in keys)
+        {
+            _cache.Remove(key);
+        }
     }
 
     private static NewsPostResponse MapToNewsResponse(NewsPost post)

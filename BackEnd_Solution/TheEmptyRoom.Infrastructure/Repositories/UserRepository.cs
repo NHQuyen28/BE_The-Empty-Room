@@ -30,21 +30,25 @@ public class UserRepository : IUserRepository
             .ToListAsync();
     }
 
-    public async Task<User?> GetByIdAsync(string id)
+    public async Task<User?> GetByIdAsync(string id, IClientSessionHandle? session = null)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
 
         if (ObjectId.TryParse(id, out _))
         {
-            return await _context.Users.Find(u => u.Id == id).FirstOrDefaultAsync();
+            var query = session is not null
+                ? _context.Users.Find(session, u => u.Id == id)
+                : _context.Users.Find(u => u.Id == id);
+            return await query.FirstOrDefaultAsync();
         }
 
         // Support special FE mock ID "USR-8901" (Admin root alias)
         if (string.Equals(id, "USR-8901", StringComparison.OrdinalIgnoreCase))
         {
-            var adminUser = await _context.Users
-                .Find(u => u.Role == "admin")
-                .FirstOrDefaultAsync();
+            var adminQuery = session is not null
+                ? _context.Users.Find(session, u => u.Role == "admin")
+                : _context.Users.Find(u => u.Role == "admin");
+            var adminUser = await adminQuery.FirstOrDefaultAsync();
             if (adminUser != null) return adminUser;
         }
 
@@ -267,7 +271,7 @@ public class UserRepository : IUserRepository
         await _context.Users.DeleteOneAsync(u => u.Id == id);
     }
 
-    public async Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0)
+    public async Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null)
     {
         var normalizedKey = itemKey.Trim().ToLowerInvariant();
         var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
@@ -276,8 +280,11 @@ public class UserRepository : IUserRepository
             .Inc(u => u.TotalSpent, spentAmount)
             .Inc(u => u.OrderCount, 1);
 
-        var result = await _context.Users.UpdateOneAsync(filter, update);
-        return result.ModifiedCount > 0;
+        var result = session is not null
+            ? await _context.Users.UpdateOneAsync(session, filter, update)
+            : await _context.Users.UpdateOneAsync(filter, update);
+
+        return result.MatchedCount > 0;
     }
 
     public async Task<bool> HasItemAsync(string userId, string itemKey)

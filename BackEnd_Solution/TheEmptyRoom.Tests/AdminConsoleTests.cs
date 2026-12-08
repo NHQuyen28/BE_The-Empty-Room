@@ -446,6 +446,43 @@ public class AdminConsoleTests
     }
 
     [Fact]
+    public async Task GetAdminSkins_ReturnsActiveAndHiddenSkins_AndSupportsStatusAndSearchFilters()
+    {
+        // Arrange
+        var now = DateTime.UtcNow;
+        var skins = new List<Skin>
+        {
+            new() { Id = "s1", ItemKey = "soldier", Name = "Soldier", Description = "Tactical armor", Status = "active", SalesCount = 3, Revenue = 6000, CreatedAt = now.AddHours(-2), UpdatedAt = now.AddHours(-1) },
+            new() { Id = "s2", ItemKey = "student", Name = "College Student", Description = "Hidden campus suit", Status = "hidden", SalesCount = 0, Revenue = 0, CreatedAt = now.AddHours(-1), UpdatedAt = now }
+        };
+        _skinRepoMock.Setup(r => r.GetAllAsync()).ReturnsAsync(skins);
+
+        // Act: default "all" returns both active & hidden, newest first
+        var allResult = Assert.IsType<OkObjectResult>(await _storeController.GetSkins());
+        var allResponse = Assert.IsType<ApiResponse<List<SkinResponse>>>(allResult.Value);
+        Assert.True(allResponse.Success);
+        Assert.Equal(2, allResponse.Data!.Count);
+        Assert.Equal("student", allResponse.Data[0].ItemKey);
+        Assert.Equal("hidden", allResponse.Data[0].Status);
+        Assert.Equal("soldier", allResponse.Data[1].ItemKey);
+        Assert.Equal(3, allResponse.Data[1].SalesCount);
+        Assert.Equal(6000, allResponse.Data[1].Revenue);
+
+        // Act: filter status=hidden
+        var hiddenResult = Assert.IsType<OkObjectResult>(await _storeController.GetSkins(status: "hidden"));
+        var hiddenResponse = Assert.IsType<ApiResponse<List<SkinResponse>>>(hiddenResult.Value);
+        var hiddenItem = Assert.Single(hiddenResponse.Data!);
+        Assert.Equal("student", hiddenItem.ItemKey);
+        Assert.Equal("hidden", hiddenItem.Status);
+
+        // Act: filter search (case-insensitive against Name/ItemKey/Description)
+        var searchResult = Assert.IsType<OkObjectResult>(await _storeController.GetSkins(search: "TACTICAL"));
+        var searchResponse = Assert.IsType<ApiResponse<List<SkinResponse>>>(searchResult.Value);
+        var searchItem = Assert.Single(searchResponse.Data!);
+        Assert.Equal("soldier", searchItem.ItemKey);
+    }
+
+    [Fact]
     public async Task ToggleSkinStatus_TogglesActiveAndHidden()
     {
         // Arrange

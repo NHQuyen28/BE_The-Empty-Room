@@ -13,9 +13,23 @@ public class PaymentRepository : IPaymentRepository
 
     public PaymentRepository(MongoDbContext context) => _context = context;
 
-    public async Task<Payment> CreateAsync(Payment payment)
+    public const string ExpiredNote = "Giao dịch thất bại do quá hạn thanh toán 5 phút";
+
+    public async Task<Payment> CreateAsync(Payment payment, IClientSessionHandle? session = null)
     {
-        await _context.Payments.InsertOneAsync(payment);
+        if (payment.CreatedAt == default)
+            payment.CreatedAt = DateTime.UtcNow;
+
+        payment.ExpiryTime ??= payment.CreatedAt.Add(Payment.PendingDuration);
+
+        if (session is not null)
+        {
+            await _context.Payments.InsertOneAsync(session, payment);
+        }
+        else
+        {
+            await _context.Payments.InsertOneAsync(payment);
+        }
         return payment;
     }
 
@@ -26,11 +40,12 @@ public class PaymentRepository : IPaymentRepository
         return await _context.Payments.Find(p => p.Id == id).FirstOrDefaultAsync();
     }
 
-    public async Task<Payment?> GetByOrderCodeAsync(long orderCode)
+    public async Task<Payment?> GetByOrderCodeAsync(long orderCode, IClientSessionHandle? session = null)
     {
-        return await _context.Payments
-            .Find(payment => payment.OrderCode == orderCode)
-            .FirstOrDefaultAsync();
+        var query = session is not null
+            ? _context.Payments.Find(session, payment => payment.OrderCode == orderCode)
+            : _context.Payments.Find(payment => payment.OrderCode == orderCode);
+        return await query.FirstOrDefaultAsync();
     }
 
     public async Task<Payment?> GetByOrderCodeForUserAsync(long orderCode, string userId)
@@ -48,33 +63,126 @@ public class PaymentRepository : IPaymentRepository
             .ToListAsync();
     }
 
-    public async Task<bool> MarkPaidAsync(long orderCode, string? reference)
+    private static FilterDefinition<Payment> PendingStatusFilter() =>
+        Builders<Payment>.Filter.In(p => p.Status, PaymentStatus.PendingValues);
+
+    private static FilterDefinition<Payment> PastDueFilter(DateTime utcNow)
+    {
+        var fallbackCutoff = utcNow.Subtract(Payment.PendingDuration);
+        return Builders<Payment>.Filter.Or(
+            Builders<Payment>.Filter.And(
+                Builders<Payment>.Filter.Ne(p => p.ExpiryTime, null),
+                Builders<Payment>.Filter.Lte(p => p.ExpiryTime, utcNow)),
+            Builders<Payment>.Filter.And(
+                Builders<Payment>.Filter.Eq(p => p.ExpiryTime, null),
+                Builders<Payment>.Filter.Lte(p => p.CreatedAt, fallbackCutoff)));
+    }
+
+    private static FilterDefinition<Payment> NotPastDueFilter(DateTime utcNow)
+    {
+        var fallbackCutoff = utcNow.Subtract(Payment.PendingDuration);
+        return Builders<Payment>.Filter.Or(
+            Builders<Payment>.Filter.Gt(p => p.ExpiryTime, utcNow),
+            Builders<Payment>.Filter.And(
+                Builders<Payment>.Filter.Eq(p => p.ExpiryTime, null),
+                Builders<Payment>.Filter.Gt(p => p.CreatedAt, fallbackCutoff)));
+    }
+
+    public async Task<bool> MarkPaidAsync(
+        long orderCode,
+        string? reference,
+        string? note = null,
+        IClientSessionHandle? session = null)
     {
         var filter = Builders<Payment>.Filter.And(
             Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
-            Builders<Payment>.Filter.Ne(payment => payment.Status, PaymentStatus.Paid),
-            Builders<Payment>.Filter.Ne(payment => payment.Status, PaymentStatus.LegacyPaid));
+            PendingStatusFilter());
 
         var update = Builders<Payment>.Update
             .Set(payment => payment.Status, PaymentStatus.Paid)
             .Set(payment => payment.TransactionRef, reference)
             .Set(payment => payment.PaidAt, DateTime.UtcNow);
 
-        var result = await _context.Payments.UpdateOneAsync(filter, update);
+        if (!string.IsNullOrWhiteSpace(note))
+        {
+            update = update.Set(payment => payment.Note, note);
+        }
+
+        var result = session is not null
+            ? await _context.Payments.UpdateOneAsync(session, filter, update)
+            : await _context.Payments.UpdateOneAsync(filter, update);
+
         return result.ModifiedCount > 0;
+    }
+
+    public async Task<bool> MarkFailedAsync(
+        long orderCode,
+        string? note = null,
+        IClientSessionHandle? session = null)
+    {
+        var filter = Builders<Payment>.Filter.And(
+            Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
+            PendingStatusFilter());
+
+        var update = Builders<Payment>.Update
+            .Set(payment => payment.Status, PaymentStatus.Failed)
+            .Set(payment => payment.Note, string.IsNullOrWhiteSpace(note) ? "Giao dịch thanh toán thất bại" : note);
+
+        var result = session is not null
+            ? await _context.Payments.UpdateOneAsync(session, filter, update)
+            : await _context.Payments.UpdateOneAsync(filter, update);
+
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<bool> ExpireIfPastDueAsync(
+        long orderCode,
+        DateTime utcNow,
+        IClientSessionHandle? session = null)
+    {
+        var filter = Builders<Payment>.Filter.And(
+            Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
+            PendingStatusFilter(),
+            PastDueFilter(utcNow));
+
+        var update = Builders<Payment>.Update
+            .Set(payment => payment.Status, PaymentStatus.Failed)
+            .Set(payment => payment.Note, ExpiredNote);
+
+        var result = session is not null
+            ? await _context.Payments.UpdateOneAsync(session, filter, update)
+            : await _context.Payments.UpdateOneAsync(filter, update);
+
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<long> ExpirePendingPaymentsAsync(DateTime utcNow, CancellationToken cancellationToken = default)
+    {
+        var filter = Builders<Payment>.Filter.And(
+            PendingStatusFilter(),
+            PastDueFilter(utcNow));
+
+        var update = Builders<Payment>.Update
+            .Set(payment => payment.Status, PaymentStatus.Failed)
+            .Set(payment => payment.Note, ExpiredNote);
+
+        var result = await _context.Payments.UpdateManyAsync(filter, update, cancellationToken: cancellationToken);
+        return result.ModifiedCount;
     }
 
     public async Task<bool> UpdateCheckoutDetailsAsync(long orderCode, string checkoutUrl, string? paymentLinkId, string? qrCode = null)
     {
-        var filter = Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode);
+        var filter = Builders<Payment>.Filter.And(
+            Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
+            PendingStatusFilter());
+
         var update = Builders<Payment>.Update
             .Set(payment => payment.CheckoutUrl, checkoutUrl)
             .Set(payment => payment.PaymentLinkId, paymentLinkId);
 
         if (!string.IsNullOrWhiteSpace(qrCode))
         {
-            // If qrCode is provided, update or keep note
-            update = update.Set(payment => payment.Note, qrCode);
+            update = update.Set(payment => payment.QrCode, qrCode);
         }
 
         var result = await _context.Payments.UpdateOneAsync(filter, update);
@@ -83,7 +191,11 @@ public class PaymentRepository : IPaymentRepository
 
     public async Task<bool> UpdateStatusAsync(long orderCode, string status)
     {
-        var filter = Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode);
+        // Enforce state-machine invariant: only pending orders can transition to a terminal state.
+        var filter = Builders<Payment>.Filter.And(
+            Builders<Payment>.Filter.Eq(payment => payment.OrderCode, orderCode),
+            PendingStatusFilter());
+
         var update = Builders<Payment>.Update.Set(payment => payment.Status, status);
         var result = await _context.Payments.UpdateOneAsync(filter, update);
         return result.ModifiedCount > 0;
@@ -91,19 +203,38 @@ public class PaymentRepository : IPaymentRepository
 
     public async Task<bool> CancelOrderAsync(string idOrOrderCode, string? note = null)
     {
-        FilterDefinition<Payment> filter;
+        FilterDefinition<Payment> idFilter;
         if (long.TryParse(idOrOrderCode, out var orderCode))
         {
-            filter = Builders<Payment>.Filter.Eq(p => p.OrderCode, orderCode);
+            idFilter = Builders<Payment>.Filter.Eq(p => p.OrderCode, orderCode);
         }
         else if (ObjectId.TryParse(idOrOrderCode, out _))
         {
-            filter = Builders<Payment>.Filter.Eq(p => p.Id, idOrOrderCode);
+            idFilter = Builders<Payment>.Filter.Eq(p => p.Id, idOrOrderCode);
         }
         else
         {
             return false;
         }
+
+        var utcNow = DateTime.UtcNow;
+
+        // If this pending order has already exceeded its 5-minute window, transition it to Failed instead of Cancelled.
+        var expiredFilter = Builders<Payment>.Filter.And(idFilter, PendingStatusFilter(), PastDueFilter(utcNow));
+        var expireUpdate = Builders<Payment>.Update
+            .Set(p => p.Status, PaymentStatus.Failed)
+            .Set(p => p.Note, ExpiredNote);
+        var expiredResult = await _context.Payments.UpdateOneAsync(expiredFilter, expireUpdate);
+        if (expiredResult.ModifiedCount > 0)
+        {
+            return false;
+        }
+
+        // Atomic CAS: Admin can only cancel a currently pending and non-expired order.
+        var filter = Builders<Payment>.Filter.And(
+            idFilter,
+            PendingStatusFilter(),
+            NotPastDueFilter(utcNow));
 
         var update = Builders<Payment>.Update
             .Set(p => p.Status, PaymentStatus.Cancelled)
@@ -121,7 +252,16 @@ public class PaymentRepository : IPaymentRepository
         if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
         {
             var cleanStatus = status.Trim().ToLowerInvariant();
-            filters.Add(filterBuilder.Eq(p => p.Status, cleanStatus));
+            if (PaymentStatus.IsPending(cleanStatus))
+                filters.Add(filterBuilder.In(p => p.Status, PaymentStatus.PendingValues));
+            else if (PaymentStatus.IsSuccess(cleanStatus))
+                filters.Add(filterBuilder.In(p => p.Status, new[] { PaymentStatus.Paid, PaymentStatus.LegacyPaid }));
+            else if (PaymentStatus.IsCancelled(cleanStatus))
+                filters.Add(filterBuilder.In(p => p.Status, new[] { PaymentStatus.Cancelled, PaymentStatus.LegacyCancelled }));
+            else if (PaymentStatus.IsFailed(cleanStatus))
+                filters.Add(filterBuilder.In(p => p.Status, new[] { PaymentStatus.Failed, PaymentStatus.LegacyFailed }));
+            else
+                filters.Add(filterBuilder.Eq(p => p.Status, cleanStatus));
         }
 
         if (!string.IsNullOrWhiteSpace(search))

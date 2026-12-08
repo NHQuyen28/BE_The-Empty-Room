@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
+using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
@@ -96,6 +97,59 @@ public class SkinsController : ControllerBase
         return Ok(ApiResponse<SkinResponse>.Ok(response, "Skin details retrieved."));
     }
 
+    [HttpPost("{itemKey}/verify")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<VerifySkinForCheckoutResponse>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> VerifySkinForCheckout(
+        string itemKey,
+        [FromBody] VerifySkinForCheckoutRequest? request = null)
+    {
+        // Query directly from DB (bypass IMemoryCache) to prevent stale catalog checks before checkout.
+        var skin = await _skinRepository.GetByKeyAsync(itemKey);
+        if (skin is null || !skin.IsActiveForPurchase())
+        {
+            return Ok(ApiResponse<VerifySkinForCheckoutResponse>.Ok(new VerifySkinForCheckoutResponse
+            {
+                CanPurchase = false,
+                Message = Skin.ChangedOrUnavailableMessage
+            }, Skin.ChangedOrUnavailableMessage));
+        }
+
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrWhiteSpace(userId))
+        {
+            var user = await _userRepository.GetByIdAsync(userId);
+            if (user != null)
+            {
+                await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+                if (user.OwnedItemKeys != null &&
+                    user.OwnedItemKeys.Any(k => string.Equals(k, skin.ItemKey, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return Ok(ApiResponse<VerifySkinForCheckoutResponse>.Ok(new VerifySkinForCheckoutResponse
+                    {
+                        CanPurchase = false,
+                        Message = Skin.ChangedOrUnavailableMessage
+                    }, Skin.ChangedOrUnavailableMessage));
+                }
+            }
+        }
+
+        if (request != null && skin.HasChangedSince(request.ExpectedPrice, request.ExpectedUpdatedAt))
+        {
+            return Ok(ApiResponse<VerifySkinForCheckoutResponse>.Ok(new VerifySkinForCheckoutResponse
+            {
+                CanPurchase = false,
+                Message = Skin.ChangedOrUnavailableMessage
+            }, Skin.ChangedOrUnavailableMessage));
+        }
+
+        return Ok(ApiResponse<VerifySkinForCheckoutResponse>.Ok(new VerifySkinForCheckoutResponse
+        {
+            CanPurchase = true,
+            Message = "Skin is valid for checkout."
+        }, "Skin is valid for checkout."));
+    }
+
     internal static SkinResponse MapToSkinResponse(Skin skin, bool owned)
     {
         var imageUrls = (skin.ImageUrls ?? new List<string>())
@@ -120,7 +174,10 @@ public class SkinsController : ControllerBase
             ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
             ImageUrl = imageUrls.FirstOrDefault() ?? skin.ImageUrl,
             ImageUrls = imageUrls,
-            Status = skin.Status
+            Status = skin.Status,
+            SalesCount = skin.SalesCount,
+            Revenue = skin.Revenue,
+            UpdatedAt = skin.UpdatedAt ?? skin.CreatedAt
         };
     }
 }

@@ -21,6 +21,8 @@ public static class ServiceCollectionExtensions
         services.Configure<MongoDbSettings>(
             configuration.GetSection(MongoDbSettings.SectionName));
         services.AddSingleton<MongoDbContext>();
+        services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
+        services.AddHostedService<PaymentExpiryBackgroundService>();
 
         services.Configure<PayOSSettings>(
             configuration.GetSection(PayOSSettings.SectionName));

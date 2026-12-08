@@ -59,11 +59,9 @@ public class PaymentsController : ControllerBase
     {
         if (orderCode.HasValue)
         {
-            var payment = await _paymentRepository.GetByOrderCodeAsync(orderCode.Value);
-            if (payment != null && payment.Status == PaymentStatus.Pending)
-            {
-                await _paymentRepository.UpdateStatusAsync(orderCode.Value, PaymentStatus.Cancelled);
-            }
+            await _paymentRepository.MarkFailedAsync(
+                orderCode.Value,
+                "Người dùng hủy giao dịch trên cổng thanh toán PayOS");
         }
         return PaymentCallbackPage("cancel");
     }
@@ -83,11 +81,9 @@ public class PaymentsController : ControllerBase
     {
         if (orderCode.HasValue)
         {
-            var payment = await _paymentRepository.GetByOrderCodeAsync(orderCode.Value);
-            if (payment != null && payment.Status == PaymentStatus.Pending)
-            {
-                await _paymentRepository.UpdateStatusAsync(orderCode.Value, PaymentStatus.Cancelled);
-            }
+            await _paymentRepository.MarkFailedAsync(
+                orderCode.Value,
+                "Người dùng hủy giao dịch trên cổng thanh toán PayOS");
         }
         return PaymentCallbackPage("cancel");
     }
@@ -122,7 +118,10 @@ public class PaymentsController : ControllerBase
                 CheckoutUrl = payment.CheckoutUrl,
                 QrCode = payment.QrCode,
                 Status = payment.Status,
-                PaidAt = payment.PaidAt
+                CreatedAt = payment.CreatedAt,
+                ExpiryTime = payment.ExpiryTime,
+                PaidAt = payment.PaidAt,
+                Note = payment.Note
             }, "Payment status retrieved."));
         }
         catch (Exception ex)
@@ -148,7 +147,16 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            var payment = await _paymentService.CreateAsync(userId, request.ItemKey);
+            var payment = await _paymentService.CreateAsync(
+                userId,
+                request.ItemKey,
+                request.Amount,
+                request.ExpectedUpdatedAt);
+            var createdAt = DateTime.UtcNow;
+            var expiryTime = payment.ExpiredAt.HasValue
+                ? DateTimeOffset.FromUnixTimeSeconds(payment.ExpiredAt.Value).UtcDateTime
+                : createdAt.Add(Payment.PendingDuration);
+
             return Ok(ApiResponse<PaymentResponse>.Ok(new PaymentResponse
             {
                 OrderCode = payment.OrderCode,
@@ -159,7 +167,9 @@ public class PaymentsController : ControllerBase
                 AccountNumber = payment.AccountNumber,
                 AccountName = payment.AccountName,
                 Description = payment.Description,
-                Status = "pending"
+                Status = PaymentStatus.Pending,
+                CreatedAt = createdAt,
+                ExpiryTime = expiryTime
             }, "PayOS checkout created."));
         }
         catch (KeyNotFoundException ex)

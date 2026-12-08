@@ -13,4 +13,7 @@ public class SkinResponse
     public string? ImageUrl { get; set; }
     public List<string> ImageUrls { get; set; } = new();
     public string Status { get; set; } = "active";
+    public int SalesCount { get; set; }
+    public decimal Revenue { get; set; }
+    public DateTime? UpdatedAt { get; set; }
 }

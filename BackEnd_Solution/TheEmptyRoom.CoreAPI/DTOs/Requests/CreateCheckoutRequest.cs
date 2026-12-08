@@ -8,4 +8,5 @@ public class CreateCheckoutRequest
     public string ItemKey { get; set; } = string.Empty;
 
     public decimal? Amount { get; set; }
+    public DateTime? ExpectedUpdatedAt { get; set; }
 }

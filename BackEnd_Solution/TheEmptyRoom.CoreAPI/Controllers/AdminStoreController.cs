@@ -16,21 +16,25 @@ public class AdminStoreController : ControllerBase
     private readonly ISkinRepository _skinRepository;
     private readonly IPaymentRepository _paymentRepository;
     private readonly IMemoryCache? _cache;
+    private readonly IPayOSPaymentService? _paymentService;
 
     public AdminStoreController(
         ISkinRepository skinRepository,
         IPaymentRepository paymentRepository,
-        IMemoryCache? cache = null)
+        IMemoryCache? cache = null,
+        IPayOSPaymentService? paymentService = null)
     {
         _skinRepository = skinRepository;
         _paymentRepository = paymentRepository;
         _cache = cache;
+        _paymentService = paymentService;
     }
 
     [HttpGet("stats")]
     [ProducesResponseType(typeof(ApiResponse<AdminStoreStatsResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetStoreStats()
     {
+        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var allSkins = await _skinRepository.GetAllAsync();
 
@@ -62,6 +66,7 @@ public class AdminStoreController : ControllerBase
         if (page < 1) page = 1;
         if (limit < 1 || limit > 100) limit = 10;
 
+        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var (payments, totalCount) = await _paymentRepository.GetOrdersAsync(page, limit, search, status);
 
         var orderResponses = payments.Select(p => new PaymentResponse
@@ -80,6 +85,7 @@ public class AdminStoreController : ControllerBase
             Status = p.Status,
             TransactionRef = p.TransactionRef,
             CreatedAt = p.CreatedAt,
+            ExpiryTime = p.ExpiryTime ?? p.GetEffectiveExpiryTime(),
             PaidAt = p.PaidAt,
             Note = p.Note
         }).ToList();
@@ -94,13 +100,60 @@ public class AdminStoreController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> CancelOrder(string id, [FromBody] string? note = null)
     {
-        var success = await _paymentRepository.CancelOrderAsync(id, note ?? "Admin hủy đơn hàng thủ công");
+        var cancelNote = note ?? "Admin hủy đơn hàng thủ công";
+        var success = await _paymentRepository.CancelOrderAsync(id, cancelNote);
         if (!success)
         {
             return NotFound(ApiResponse<object>.Fail($"Không tìm thấy đơn hàng '{id}' hoặc không thể hủy."));
         }
 
+        // Best-effort cancellation on PayOS gateway (outside any DB transaction).
+        if (_paymentService?.IsConfigured == true)
+        {
+            long? orderCode = long.TryParse(id, out var parsed)
+                ? parsed
+                : (await _paymentRepository.GetByIdAsync(id))?.OrderCode;
+
+            if (orderCode.HasValue)
+            {
+                await _paymentService.CancelPayOSLinkAsync(orderCode.Value, cancelNote);
+            }
+        }
+
         return Ok(ApiResponse<object>.Ok(null, $"Đơn hàng '{id}' đã được hủy thành công."));
+    }
+
+    [HttpGet("skins")]
+    [ProducesResponseType(typeof(ApiResponse<List<SkinResponse>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetSkins(
+        [FromQuery] string? status = "all",
+        [FromQuery] string? search = null)
+    {
+        var allSkins = await _skinRepository.GetAllAsync();
+        IEnumerable<Skin> query = allSkins;
+
+        if (!string.IsNullOrWhiteSpace(status) &&
+            !string.Equals(status.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var normalizedStatus = status.Trim().ToLowerInvariant();
+            query = query.Where(s => string.Equals(s.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(s =>
+                (!string.IsNullOrEmpty(s.Name) && s.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(s.ItemKey) && s.ItemKey.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrEmpty(s.Description) && s.Description.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var response = query
+            .OrderByDescending(s => s.CreatedAt)
+            .Select(MapToSkinResponse)
+            .ToList();
+
+        return Ok(ApiResponse<List<SkinResponse>>.Ok(response, "Admin skins retrieved successfully."));
     }
 
     [HttpPost("skins")]
