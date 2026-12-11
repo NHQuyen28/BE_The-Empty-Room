@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
@@ -20,90 +18,79 @@ public class EmailSender
         _configuration = configuration;
     }
 
+    private static string? CleanConfigValue(string? value)
+    {
+        var cleaned = value?.Trim().Trim('"').Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? null : cleaned;
+    }
+
     public virtual async Task SendEmailAsync(string toEmail, string subject, string body)
     {
-        var senderEmail = _configuration["EmailSettings:SenderEmail"]?.Trim();
-        var senderPassword = _configuration["EmailSettings:SenderPassword"]?.Replace(" ", "").Trim();
-        var senderName = _configuration["EmailSettings:SenderName"]?.Trim();
-        if (string.IsNullOrWhiteSpace(senderName)) senderName = "The Empty Room Security";
+        var senderName = CleanConfigValue(_configuration["EmailSettings:SenderName"])
+            ?? "The Empty Room Security";
 
-        var brevoApiKey = _configuration["EmailSettings:BrevoApiKey"]?.Trim()
-            ?? _configuration["BREVO_API_KEY"]?.Trim()
-            ?? Environment.GetEnvironmentVariable("EmailSettings__BrevoApiKey")?.Trim()
-            ?? Environment.GetEnvironmentVariable("BREVO_API_KEY")?.Trim();
+        var googleScriptUrl = CleanConfigValue(_configuration["EmailSettings:GoogleScriptUrl"])
+            ?? CleanConfigValue(_configuration["GOOGLE_SCRIPT_EMAIL_URL"])
+            ?? CleanConfigValue(Environment.GetEnvironmentVariable("EmailSettings__GoogleScriptUrl"))
+            ?? CleanConfigValue(Environment.GetEnvironmentVariable("GOOGLE_SCRIPT_EMAIL_URL"));
 
-        // 1. Ưu tiên gửi qua Brevo HTTP API (Port 443) nếu có API Key - Giải quyết triệt để việc Render Free chặn cổng SMTP 587
-        if (!string.IsNullOrWhiteSpace(brevoApiKey))
+        var googleScriptSecret = CleanConfigValue(_configuration["EmailSettings:GoogleScriptSecret"])
+            ?? CleanConfigValue(_configuration["GOOGLE_SCRIPT_EMAIL_SECRET"])
+            ?? CleanConfigValue(Environment.GetEnvironmentVariable("EmailSettings__GoogleScriptSecret"))
+            ?? CleanConfigValue(Environment.GetEnvironmentVariable("GOOGLE_SCRIPT_EMAIL_SECRET"));
+
+        if (string.IsNullOrWhiteSpace(googleScriptUrl))
         {
-            Console.WriteLine($"[EMAIL_SENDING] Sending email to {toEmail} via Brevo HTTP API (Port 443) with sender '{senderEmail}'...");
-            try
-            {
-                var payload = new
-                {
-                    sender = new { name = senderName, email = senderEmail },
-                    to = new[] { new { email = toEmail.Trim() } },
-                    subject = subject,
-                    htmlContent = body
-                };
-
-                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
-                request.Headers.Add("api-key", brevoApiKey);
-                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
-                request.Content = new StringContent(
-                    JsonSerializer.Serialize(payload),
-                    Encoding.UTF8,
-                    "application/json"
-                );
-
-                var response = await _httpClient.SendAsync(request);
-                if (response.IsSuccessStatusCode)
-                {
-                    Console.WriteLine($"[EMAIL_SUCCESS] Verification email successfully sent to {toEmail} via Brevo API!");
-                    return;
-                }
-
-                var errorContent = await response.Content.ReadAsStringAsync();
-                Console.WriteLine($"[BREVO_API_ERROR] Brevo API returned status {(int)response.StatusCode} ({response.StatusCode}): {errorContent}");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[BREVO_HTTP_EXCEPTION] Failed to call Brevo API: {ex.Message}");
-            }
+            Console.WriteLine("[EMAIL_CONFIG_MISSING] EmailSettings:GoogleScriptUrl is not configured.");
+            throw new InvalidOperationException("Email settings (EmailSettings:GoogleScriptUrl) are not configured.");
         }
 
-        // 2. Fallback sang SMTP (khi chạy Localhost hoặc nếu không cấu hình Brevo)
-        var smtpServer = _configuration["EmailSettings:SmtpServer"] ?? "smtp.gmail.com";
-        if (string.IsNullOrWhiteSpace(smtpServer)) smtpServer = "smtp.gmail.com";
+        Console.WriteLine($"[EMAIL_SENDING] Sending email to {toEmail} via Google Apps Script HTTPS...");
 
-        if (!int.TryParse(_configuration["EmailSettings:SmtpPort"], out var smtpPort) || smtpPort <= 0)
+        var payload = new
         {
-            smtpPort = 587;
-        }
-
-        if (string.IsNullOrWhiteSpace(senderEmail) || string.IsNullOrWhiteSpace(senderPassword))
-        {
-            Console.WriteLine("[EMAIL_CONFIG_MISSING] EmailSettings:SenderEmail or SenderPassword is empty in environment variables.");
-            throw new InvalidOperationException("Email settings (SenderEmail / SenderPassword) are not configured.");
-        }
-
-        using var client = new SmtpClient(smtpServer, smtpPort)
-        {
-            Credentials = new NetworkCredential(senderEmail, senderPassword),
-            EnableSsl = true,
-            Timeout = 10000 // 10 seconds timeout max
+            secret = googleScriptSecret ?? string.Empty,
+            to = toEmail.Trim(),
+            subject = subject,
+            htmlBody = body,
+            senderName = senderName
         };
 
-        using var mailMessage = new MailMessage
+        using var request = new HttpRequestMessage(HttpMethod.Post, googleScriptUrl)
         {
-            From = new MailAddress(senderEmail, senderName),
-            Subject = subject,
-            Body = body,
-            IsBodyHtml = true
+            Content = new StringContent(
+                JsonSerializer.Serialize(payload),
+                Encoding.UTF8,
+                "application/json"
+            )
         };
-        mailMessage.To.Add(toEmail.Trim());
 
-        Console.WriteLine($"[EMAIL_SENDING] Sending email to {toEmail} via {smtpServer}:{smtpPort} with account '{senderEmail}'...");
-        await client.SendMailAsync(mailMessage);
-        Console.WriteLine($"[EMAIL_SUCCESS] Verification email successfully sent to {toEmail}!");
+        using var response = await _httpClient.SendAsync(request);
+        var responseText = await response.Content.ReadAsStringAsync();
+
+        if (response.IsSuccessStatusCode && IsGoogleScriptSuccess(responseText))
+        {
+            Console.WriteLine($"[EMAIL_SUCCESS] Email successfully sent to {toEmail} via Google Apps Script!");
+            return;
+        }
+
+        var snippet = responseText.Length > 300 ? responseText[..300] : responseText;
+        Console.WriteLine($"[GAS_EMAIL_ERROR] Google Apps Script returned status {(int)response.StatusCode}: {snippet}");
+        throw new InvalidOperationException($"Google Apps Script email delivery failed (HTTP {(int)response.StatusCode}).");
+    }
+
+    private static bool IsGoogleScriptSuccess(string responseText)
+    {
+        if (string.IsNullOrWhiteSpace(responseText)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(responseText);
+            return doc.RootElement.TryGetProperty("ok", out var okProp)
+                && okProp.ValueKind == JsonValueKind.True;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

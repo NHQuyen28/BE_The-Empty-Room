@@ -17,7 +17,7 @@ namespace TheEmptyRoom.Tests;
 /// <summary>
 /// Isolated in-memory WebApplicationFactory running the full ASP.NET Core HTTP pipeline
 /// (Routing, ModelState, JWT Bearer + jti OnTokenValidated, RBAC, CORS, RateLimiter, Compression, IMemoryCache)
-/// without mutating production MongoDB, Cloudinary, Brevo, or PayOS.
+/// without mutating production MongoDB, Cloudinary, Google Apps Script, or PayOS.
 /// </summary>
 public class WebPlatformTestFactory : WebApplicationFactory<Program>
 {
