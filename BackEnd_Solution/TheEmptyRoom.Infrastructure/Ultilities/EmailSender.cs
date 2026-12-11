@@ -27,16 +27,6 @@ public class EmailSender
         var senderName = _configuration["EmailSettings:SenderName"]?.Trim();
         if (string.IsNullOrWhiteSpace(senderName)) senderName = "The Empty Room Security";
 
-        // Fallback tự động nếu chưa đặt biến môi trường trên Render hoặc đang dính placeholder "?@gmail.com"
-        if (string.IsNullOrWhiteSpace(senderEmail) || senderEmail.Contains("?"))
-        {
-            senderEmail = "nguyenhoangdungcubin@gmail.com";
-        }
-        if (string.IsNullOrWhiteSpace(senderPassword) || senderPassword.Contains("unknown"))
-        {
-            senderPassword = "mymsumqfbpgyqglt";
-        }
-
         var brevoApiKey = _configuration["EmailSettings:BrevoApiKey"]?.Trim()
             ?? _configuration["BREVO_API_KEY"]?.Trim()
             ?? Environment.GetEnvironmentVariable("EmailSettings__BrevoApiKey")?.Trim()
