@@ -8,8 +8,8 @@ public class PayOSSettings
     public string ApiKey { get; set; } = string.Empty;
     public string ChecksumKey { get; set; } = string.Empty;
     public string DescriptionPrefix { get; set; } = "EMPTYROOM";
-    public string ReturnUrl { get; set; } = "http://localhost:3000/payment";
-    public string CancelUrl { get; set; } = "http://localhost:3000/payment";
+    public string ReturnUrl { get; set; } = "https://fe-the-empty-room.vercel.app/store?payment=success";
+    public string CancelUrl { get; set; } = "https://fe-the-empty-room.vercel.app/store?payment=cancel";
     public string WebhookUrl { get; set; } = string.Empty;
 
     public bool IsConfigured =>

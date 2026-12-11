@@ -47,8 +47,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
         builder.UseSetting("PayOS:ClientId", "test-client-id");
         builder.UseSetting("PayOS:ApiKey", "test-api-key");
         builder.UseSetting("PayOS:ChecksumKey", "test-checksum-key-1234567890abcdef");
-        builder.UseSetting("PayOS:ReturnUrl", "https://the-empty-room.onrender.com/store?payment=return");
-        builder.UseSetting("PayOS:CancelUrl", "https://the-empty-room.onrender.com/store?payment=cancel");
+        builder.UseSetting("PayOS:ReturnUrl", "https://fe-the-empty-room.vercel.app/store?payment=success");
+        builder.UseSetting("PayOS:CancelUrl", "https://fe-the-empty-room.vercel.app/store?payment=cancel");
         builder.UseSetting("PayOS:WebhookUrl", "");
 
         builder.ConfigureAppConfiguration((_, config) =>
@@ -63,8 +63,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
                 ["PayOS:ClientId"] = "test-client-id",
                 ["PayOS:ApiKey"] = "test-api-key",
                 ["PayOS:ChecksumKey"] = "test-checksum-key-1234567890abcdef",
-                ["PayOS:ReturnUrl"] = "https://the-empty-room.onrender.com/store?payment=return",
-                ["PayOS:CancelUrl"] = "https://the-empty-room.onrender.com/store?payment=cancel",
+                ["PayOS:ReturnUrl"] = "https://fe-the-empty-room.vercel.app/store?payment=success",
+                ["PayOS:CancelUrl"] = "https://fe-the-empty-room.vercel.app/store?payment=cancel",
                 ["PayOS:WebhookUrl"] = ""
             });
         });

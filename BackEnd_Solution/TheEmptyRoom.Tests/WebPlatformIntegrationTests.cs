@@ -575,12 +575,12 @@ public class WebPlatformIntegrationTests
         var healthText = await health.Content.ReadAsStringAsync();
         Assert.Contains("healthy", healthText, StringComparison.OrdinalIgnoreCase);
 
-        // CORS allows https://the-empty-room.onrender.com
+        // CORS allows https://fe-the-empty-room.vercel.app
         var allowedCorsReq = new HttpRequestMessage(HttpMethod.Get, "/api/news");
-        allowedCorsReq.Headers.Add("Origin", "https://the-empty-room.onrender.com");
+        allowedCorsReq.Headers.Add("Origin", "https://fe-the-empty-room.vercel.app");
         var allowedCorsRes = await client.SendAsync(allowedCorsReq);
         Assert.True(allowedCorsRes.Headers.TryGetValues("Access-Control-Allow-Origin", out var origins));
-        Assert.Contains("https://the-empty-room.onrender.com", origins);
+        Assert.Contains("https://fe-the-empty-room.vercel.app", origins);
 
         // CORS does NOT allow untrusted origin
         var blockedCorsReq = new HttpRequestMessage(HttpMethod.Get, "/api/news");
