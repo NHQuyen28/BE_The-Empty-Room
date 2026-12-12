@@ -7,6 +7,12 @@ namespace TheEmptyRoom.Infrastructure.Data;
 
 public class MongoDbContext
 {
+    /// <summary>
+    /// Shared case-insensitive Collation (en, Strength=Secondary) used by both Unique Indexes
+    /// and FindOptions queries on Username/Email so MongoDB executes IXSCAN instead of COLLSCAN.
+    /// </summary>
+    public static readonly Collation CaseInsensitiveCollation = new("en", strength: CollationStrength.Secondary);
+
     static MongoDbContext()
     {
         var conventionPack = new MongoDB.Bson.Serialization.Conventions.ConventionPack
@@ -51,6 +57,9 @@ public class MongoDbContext
     public IMongoCollection<SsoCode> SsoCodes =>
         _database.GetCollection<SsoCode>(_settings.SsoCodesCollectionName);
 
+    public IMongoCollection<AdminAuditLog> AdminAuditLogs =>
+        _database.GetCollection<AdminAuditLog>(_settings.AdminAuditLogsCollectionName);
+
     public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
@@ -60,15 +69,33 @@ public class MongoDbContext
         try
         {
             var usernameIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Username);
-            var usernameIndexOptions = new CreateIndexOptions { Unique = true, Name = "ux_users_username" };
-            var usernameIndexModel = new CreateIndexModel<User>(usernameIndexKeys, usernameIndexOptions);
+            var usernameIndexOptions = new CreateIndexOptions
+            {
+                Unique = true,
+                Name = "ux_users_username",
+                Collation = CaseInsensitiveCollation
+            };
 
             var emailIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Email);
-            var emailIndexOptions = new CreateIndexOptions { Unique = true, Name = "ux_users_email" };
-            var emailIndexModel = new CreateIndexModel<User>(emailIndexKeys, emailIndexOptions);
+            var emailIndexOptions = new CreateIndexOptions
+            {
+                Unique = true,
+                Name = "ux_users_email",
+                Collation = CaseInsensitiveCollation
+            };
+
+            EnsureCollationIndex(Users, "ux_users_username", usernameIndexKeys, usernameIndexOptions);
+            EnsureCollationIndex(Users, "ux_users_email", emailIndexKeys, emailIndexOptions);
 
             var statusIndexKeys = Builders<User>.IndexKeys.Ascending(u => u.Status);
             var statusIndexModel = new CreateIndexModel<User>(statusIndexKeys, new CreateIndexOptions { Name = "ix_users_status" });
+
+            var createdAtIdIndexKeys = Builders<User>.IndexKeys
+                .Descending(u => u.CreatedAt)
+                .Descending(u => u.Id);
+            var createdAtIdIndexModel = new CreateIndexModel<User>(
+                createdAtIdIndexKeys,
+                new CreateIndexOptions { Name = "ix_users_created_at_id" });
 
             var pendingUsersTtlKeys = Builders<User>.IndexKeys.Ascending(u => u.CreatedAt);
             var pendingUsersTtlOptions = new CreateIndexOptions<User>
@@ -81,7 +108,7 @@ public class MongoDbContext
             };
             var pendingUsersTtlModel = new CreateIndexModel<User>(pendingUsersTtlKeys, pendingUsersTtlOptions);
 
-            Users.Indexes.CreateMany(new[] { usernameIndexModel, emailIndexModel, statusIndexModel, pendingUsersTtlModel });
+            Users.Indexes.CreateMany(new[] { statusIndexModel, createdAtIdIndexModel, pendingUsersTtlModel });
         }
         catch (Exception ex)
         {
@@ -233,6 +260,67 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "SsoCodes index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var auditCreatedAtKeys = Builders<AdminAuditLog>.IndexKeys
+                .Descending(l => l.CreatedAt)
+                .Descending(l => l.Id);
+            var auditTargetUserKeys = Builders<AdminAuditLog>.IndexKeys
+                .Ascending(l => l.TargetUserId)
+                .Descending(l => l.CreatedAt);
+
+            AdminAuditLogs.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<AdminAuditLog>(
+                    auditCreatedAtKeys,
+                    new CreateIndexOptions { Name = "ix_admin_audit_logs_created_at" }),
+                new CreateIndexModel<AdminAuditLog>(
+                    auditTargetUserKeys,
+                    new CreateIndexOptions { Name = "ix_admin_audit_logs_target_user_created_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AdminAuditLogs index creation skipped or encountered an issue.");
+        }
+    }
+
+    private void EnsureCollationIndex<T>(
+        IMongoCollection<T> collection,
+        string indexName,
+        IndexKeysDefinition<T> keys,
+        CreateIndexOptions options)
+    {
+        try
+        {
+            var existingIndexes = collection.Indexes.List().ToList();
+            var existing = existingIndexes.FirstOrDefault(doc =>
+                doc.TryGetValue("name", out var nameVal) &&
+                string.Equals(nameVal.AsString, indexName, StringComparison.Ordinal));
+
+            if (existing != null)
+            {
+                var hasExpectedCollation = existing.TryGetValue("collation", out var colVal)
+                    && colVal.IsBsonDocument
+                    && colVal.AsBsonDocument.TryGetValue("locale", out var locVal)
+                    && string.Equals(locVal.AsString, "en", StringComparison.OrdinalIgnoreCase)
+                    && colVal.AsBsonDocument.TryGetValue("strength", out var strVal)
+                    && strVal.ToInt32() == (int)CollationStrength.Secondary;
+
+                if (!hasExpectedCollation)
+                {
+                    _logger.LogInformation("Dropping legacy non-collation index '{IndexName}' before recreating with case-insensitive Collation.", indexName);
+                    collection.Indexes.DropOne(indexName);
+                }
+            }
+
+            collection.Indexes.CreateOne(new CreateIndexModel<T>(keys, options));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed ensuring collation index '{IndexName}'. Manual index migration may be required if case-insensitive duplicate values exist.", indexName);
         }
     }
 }

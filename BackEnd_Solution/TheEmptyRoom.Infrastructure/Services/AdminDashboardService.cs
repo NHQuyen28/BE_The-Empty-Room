@@ -18,7 +18,6 @@ public class AdminDashboardService : IAdminDashboardService
 
     public async Task<DashboardKpisModel> GetKpisAsync()
     {
-        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var totalUsers = await _userRepository.GetTotalUsersCountAsync();
         var payingUsers = await _userRepository.GetPayingUsersCountAsync();
@@ -129,7 +128,6 @@ public class AdminDashboardService : IAdminDashboardService
 
     public async Task<List<RecentActivityModel>> GetActivitiesAsync(int limit = 10)
     {
-        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var recentPayments = await _paymentRepository.GetRecentPaymentsAsync(limit);
         var recentUsers = await _userRepository.GetRecentUsersAsync(limit);
 

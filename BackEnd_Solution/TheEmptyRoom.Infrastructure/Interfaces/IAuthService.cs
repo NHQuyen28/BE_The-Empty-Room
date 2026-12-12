@@ -10,9 +10,6 @@ public interface IAuthService
     Task<bool> VerifyOtpAsync(string email, string otp);
     Task ResetPasswordAsync(string email, string otpOrToken, string newPassword);
 
-    [Obsolete("Use /api/auth/verify-otp instead")]
-    Task<bool> VerifyEmailAsync(string email, string otp);
-
     Task<(User? User, string? Token, string? ResetToken)> ProcessVerifyOtpAsync(string email, string otpCode, string? purpose, string? platform = null);
     Task ResendVerificationOtpAsync(string email);
     Task ResendForgotPasswordOtpAsync(string email);

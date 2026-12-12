@@ -323,15 +323,10 @@ public class AuthSecurityAuditTests
         Assert.Equal(HttpStatusCode.TooManyRequests, lastCode);
     }
 
-    // [Item 12] Legacy VerifyEmail has [Obsolete] attribute and activates atomically without ReplaceOneAsync
+    // [Item 12] Legacy /api/auth/verify-email is removed (404) and /api/auth/verify-otp activates atomically
     [Fact]
-    public async Task Item12_LegacyVerifyEmail_IsObsoleteAndActivatesAtomically()
+    public async Task Item12_LegacyVerifyEmail_IsRemoved_AndVerifyOtpActivatesAtomically()
     {
-        var obsoleteAttr = typeof(AuthController)
-            .GetMethod(nameof(AuthController.VerifyEmail))!
-            .GetCustomAttribute<ObsoleteAttribute>();
-        Assert.NotNull(obsoleteAttr);
-
         using var factory = new WebPlatformTestFactory();
         var pending = factory.SeedUser("legacy_u", "legacy@ter.com", "Password123!", status: "PENDING", verified: false);
         await factory.OtpTokens.UpsertAsync(new OtpToken
@@ -343,12 +338,21 @@ public class AuthSecurityAuditTests
         });
 
         var client = factory.CreateClient();
-        var res = await client.PostAsJsonAsync("/api/auth/verify-email", new VerifyOtpRequest
+        var legacyRes = await client.PostAsJsonAsync("/api/auth/verify-email", new VerifyOtpRequest
         {
             Email = "legacy@ter.com",
             OTPCode = "246810"
         });
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, legacyRes.StatusCode);
+
+        var otpRes = await client.PostAsJsonAsync("/api/auth/verify-otp", new VerifyOtpRequest
+        {
+            Email = "legacy@ter.com",
+            OTPCode = "246810",
+            Purpose = "register",
+            Platform = "web"
+        });
+        Assert.Equal(HttpStatusCode.OK, otpRes.StatusCode);
 
         var stored = await factory.Users.GetByIdAsync(pending.Id!);
         Assert.True(stored!.IsEmailVerified);

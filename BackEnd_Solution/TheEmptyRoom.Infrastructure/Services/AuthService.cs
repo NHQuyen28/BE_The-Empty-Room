@@ -237,20 +237,6 @@ public class AuthService : IAuthService
         user.Password = hashedPassword;
     }
 
-    [Obsolete("Use /api/auth/verify-otp instead")]
-    public async Task<bool> VerifyEmailAsync(string email, string otp)
-    {
-        var trimmedEmail = email.Trim().ToLowerInvariant();
-        var user = await _userRepository.GetByEmailAsync(trimmedEmail);
-        if (user == null) return false;
-
-        var isValid = await _otpService.ValidateBooleanAsync(user.Id!, OtpPurpose.EmailVerification, otp, deleteOnSuccess: true);
-        if (!isValid) return false;
-
-        await _userRepository.ActivateUserAsync(user.Id!);
-        return true;
-    }
-
     public async Task ResendVerificationOtpAsync(string email)
     {
         var trimmedEmail = email.Trim().ToLowerInvariant();

@@ -318,7 +318,6 @@ public class AuthServiceTests
         Assert.Equal("ACTIVE", verifiedUser.Status);
         Assert.False(string.IsNullOrEmpty(token));
         Assert.Null(resetToken);
-        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
         _userRepoMock.Verify(r => r.ActivateUserAsync(
             "user_reg", LoginPlatform.Web, It.IsAny<string?>(), It.IsAny<DateTime?>(), DefaultSkins.DefaultCharacterId), Times.Once);
     }
@@ -379,7 +378,6 @@ public class AuthServiceTests
 
         Assert.NotNull(capturedHash);
         Assert.True(PasswordHasher.VerifyPassword("NewSecurePassword456!", capturedHash));
-        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
         _userRepoMock.Verify(r => r.UpdatePasswordAndRevokeSessionsAsync("user_reset", It.IsAny<string>()), Times.Once);
         _otpTokenRepoMock.Verify(r => r.DeleteAsync("user_reset", OtpPurpose.ResetPassword), Times.Once);
     }
@@ -402,7 +400,6 @@ public class AuthServiceTests
 
         Assert.Equal("Special Agent X", updated.DisplayName);
         Assert.Equal("Anomaly Level 0 Specialist", updated.Bio);
-        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
     }
 
     [Fact]
@@ -421,7 +418,6 @@ public class AuthServiceTests
         await _userProfileService.ChangePasswordAsync("user1", "CurrentPass123!", "BrandNewPass789!");
 
         Assert.True(PasswordHasher.VerifyPassword("BrandNewPass789!", user.Password));
-        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
         _userRepoMock.Verify(r => r.UpdatePasswordAndRevokeSessionsAsync("user1", It.IsAny<string>()), Times.Once);
     }
 }

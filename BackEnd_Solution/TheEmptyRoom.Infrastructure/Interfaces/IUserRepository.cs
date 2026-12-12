@@ -14,7 +14,6 @@ public interface IUserRepository
     Task<bool> ExistsByUsernameAsync(string username);
     Task<bool> ExistsByEmailAsync(string email);
     Task<User> CreateAsync(User user);
-    Task UpdateAsync(User user);
     Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null);
     Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null);
     Task SetOfflineAsync(string userId, string platform, string? sessionId = null);
@@ -25,7 +24,7 @@ public interface IUserRepository
     Task<User?> UpdateProfileFieldsAsync(string userId, string? displayName, string? bio);
     Task<User?> BanUserAndRevokeSessionsAsync(string userId, UserBanInfo banInfo);
     Task<User?> UnbanUserAsync(string userId);
-    Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio);
+    Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio, bool revokeSessions = false);
     Task DeleteAsync(string id);
     Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null);
     Task<bool> HasItemAsync(string userId, string itemKey);

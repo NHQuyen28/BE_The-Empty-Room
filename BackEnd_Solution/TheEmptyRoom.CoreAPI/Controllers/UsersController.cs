@@ -158,9 +158,10 @@ public class UsersController : ControllerBase
     }
 
     /// <summary>
-    /// Get users with pagination.
+    /// Get users with pagination (Admin only).
     /// </summary>
     [HttpGet]
+    [Authorize(Roles = "admin,ADMIN")]
     [ProducesResponseType(typeof(ApiResponse<List<UserResponse>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAllUsers([FromQuery] int page = 1, [FromQuery] int pageSize = 20)
     {
@@ -189,10 +190,11 @@ public class UsersController : ControllerBase
     }
 
     /// <summary>
-    /// Get user by ID.
+    /// Get user by ID. Returns full UserResponse only for self or Admin; otherwise returns minimal PublicUserResponse.
     /// </summary>
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(ApiResponse<UserResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<PublicUserResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetUserById(string id)
@@ -209,12 +211,27 @@ public class UsersController : ControllerBase
         }
 
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var isSelf = string.Equals(user.Id, currentUserId, StringComparison.Ordinal);
+        var isAdmin = User.IsInRole("admin") || User.IsInRole("ADMIN");
+
+        if (!isSelf && !isAdmin)
+        {
+            var publicProfile = new PublicUserResponse
+            {
+                Id = user.Id ?? string.Empty,
+                Username = user.Username,
+                DisplayName = user.DisplayName ?? user.Username
+            };
+            return Ok(ApiResponse<PublicUserResponse>.Ok(publicProfile, "User retrieved successfully."));
+        }
+
         var response = new UserResponse
         {
             Id = user.Id ?? string.Empty,
             Username = user.Username,
             DisplayName = user.DisplayName ?? user.Username,
-            Email = user.Id == currentUserId ? user.Email : string.Empty,
+            Email = user.Email,
+            Bio = user.Bio,
             Role = user.Role,
             Status = user.Status,
             IsWebOnline = user.IsWebOnline,

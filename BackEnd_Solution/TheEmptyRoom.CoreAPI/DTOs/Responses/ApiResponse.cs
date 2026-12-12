@@ -9,6 +9,8 @@ public static class AuthErrorCodes
     public const string AuthUnverified = "AUTH_UNVERIFIED";
     public const string SessionRevoked = "SESSION_REVOKED";
     public const string AlreadyOnline = "ALREADY_ONLINE";
+    public const string AdminCannotBanSelf = "ADMIN_CANNOT_BAN_SELF";
+    public const string AdminCannotBanAdmin = "ADMIN_CANNOT_BAN_ADMIN";
 }
 
 public class ApiResponse<T>

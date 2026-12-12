@@ -669,7 +669,7 @@ public class WebPlatformComponentTests
         var existing = new User { Id = "u1", Username = "p1", Role = "user", Status = "ACTIVE" };
         userRepo.Setup(r => r.GetByIdAsync("u1")).ReturnsAsync(existing);
         userRepo.Setup(r => r.GetByIdAsync("missing")).ReturnsAsync((User?)null);
-        userRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        userRepo.Setup(r => r.AdminUpdateUserFieldsAsync("u1", "superadmin", "DELETED", null, null, false)).ReturnsAsync(existing);
 
         var usersCtrl = new AdminUsersController(userRepo.Object, payRepo.Object);
         await usersCtrl.UpdateUser("u1", new AdminUpdateUserRequest { Role = "superadmin", Status = "DELETED" });

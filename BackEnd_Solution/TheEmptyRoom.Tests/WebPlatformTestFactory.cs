@@ -28,6 +28,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     public InMemoryUserRepository Users { get; } = new();
     public InMemoryOtpTokenRepository OtpTokens { get; } = new();
     public InMemorySsoCodeRepository SsoCodes { get; } = new();
+    public InMemoryAdminAuditLogRepository AdminAuditLogs { get; } = new();
     public InMemoryPaymentRepository Payments { get; } = new();
     public InMemorySkinRepository Skins { get; } = new();
     public InMemoryNewsRepository News { get; } = new();
@@ -79,6 +80,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.RemoveAll<IUserRepository>();
             services.RemoveAll<IOtpTokenRepository>();
             services.RemoveAll<ISsoCodeRepository>();
+            services.RemoveAll<IAdminAuditLogRepository>();
             services.RemoveAll<IPaymentRepository>();
             services.RemoveAll<ISkinRepository>();
             services.RemoveAll<INewsRepository>();
@@ -89,6 +91,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.AddSingleton<IUserRepository>(Users);
             services.AddSingleton<IOtpTokenRepository>(OtpTokens);
             services.AddSingleton<ISsoCodeRepository>(SsoCodes);
+            services.AddSingleton<IAdminAuditLogRepository>(AdminAuditLogs);
             services.AddSingleton<IPaymentRepository>(Payments);
             services.AddSingleton<ISkinRepository>(Skins);
             services.AddSingleton<INewsRepository>(News);
@@ -245,10 +248,16 @@ public class InMemoryUserRepository : IUserRepository
         _store[user.Id] = user;
     }
 
-    public Task<List<User>> GetAllAsync() => Task.FromResult(_store.Values.ToList());
+    public Task<List<User>> GetAllAsync() =>
+        Task.FromResult(_store.Values.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id, StringComparer.Ordinal).ToList());
 
     public Task<List<User>> GetAllAsync(int page, int pageSize) =>
-        Task.FromResult(_store.Values.Skip((page - 1) * pageSize).Take(pageSize).ToList());
+        Task.FromResult(_store.Values
+            .OrderByDescending(u => u.CreatedAt)
+            .ThenByDescending(u => u.Id, StringComparer.Ordinal)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToList());
 
     public Task<User?> GetByIdAsync(string id, IClientSessionHandle? session = null) =>
         Task.FromResult(_store.TryGetValue(id, out var u) ? u : null);
@@ -270,14 +279,10 @@ public class InMemoryUserRepository : IUserRepository
     public Task<User> CreateAsync(User user)
     {
         user.Id ??= ObjectId.GenerateNewId().ToString();
+        user.Username = user.Username.Trim();
+        user.Email = user.Email.Trim().ToLowerInvariant();
         _store[user.Id] = user;
         return Task.FromResult(user);
-    }
-
-    public Task UpdateAsync(User user)
-    {
-        if (!string.IsNullOrEmpty(user.Id)) _store[user.Id] = user;
-        return Task.CompletedTask;
     }
 
     public Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null)
@@ -486,11 +491,12 @@ public class InMemoryUserRepository : IUserRepository
         }
     }
 
-    public Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio)
+    public Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio, bool revokeSessions = false)
     {
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
         lock (u)
         {
+            var shouldRevoke = revokeSessions;
             if (!string.IsNullOrWhiteSpace(role))
             {
                 var r = role.Trim().ToLowerInvariant();
@@ -504,18 +510,22 @@ public class InMemoryUserRepository : IUserRepository
                     u.Status = s;
                     if (s == "BANNED")
                     {
-                        u.IsWebOnline = false;
-                        u.IsGameOnline = false;
-                        u.WebLastSeenAt = null;
-                        u.GameLastSeenAt = null;
-                        u.ActiveWebSessionId = null;
-                        u.ActiveGameSessionId = null;
+                        shouldRevoke = true;
                     }
                     else
                     {
                         u.BanInfo = null;
                     }
                 }
+            }
+            if (shouldRevoke)
+            {
+                u.IsWebOnline = false;
+                u.IsGameOnline = false;
+                u.WebLastSeenAt = null;
+                u.GameLastSeenAt = null;
+                u.ActiveWebSessionId = null;
+                u.ActiveGameSessionId = null;
             }
             if (bio != null) u.Bio = bio;
             if (!string.IsNullOrWhiteSpace(displayName)) u.DisplayName = displayName.Trim();
@@ -595,13 +605,14 @@ public class InMemoryUserRepository : IUserRepository
         IEnumerable<User> q = _store.Values;
         if (!string.IsNullOrWhiteSpace(status)) q = q.Where(u => string.Equals(u.Status, status, StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(search)) q = q.Where(u => u.Username.Contains(search, StringComparison.OrdinalIgnoreCase) || u.Email.Contains(search, StringComparison.OrdinalIgnoreCase));
-        var list = q.ToList();
+        var list = q.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id, StringComparer.Ordinal).ToList();
         return Task.FromResult((list.Skip((page - 1) * limit).Take(limit).ToList(), (long)list.Count));
     }
 
     public Task<long> GetTotalUsersCountAsync() => Task.FromResult((long)_store.Count);
     public Task<long> GetPayingUsersCountAsync() => Task.FromResult((long)_store.Values.Count(u => u.TotalSpent > 0));
-    public Task<List<User>> GetRecentUsersAsync(int limit) => Task.FromResult(_store.Values.OrderByDescending(u => u.CreatedAt).Take(limit).ToList());
+    public Task<List<User>> GetRecentUsersAsync(int limit) =>
+        Task.FromResult(_store.Values.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id, StringComparer.Ordinal).Take(limit).ToList());
 }
 
 public class InMemoryOtpTokenRepository : IOtpTokenRepository
@@ -728,6 +739,33 @@ public class InMemorySsoCodeRepository : ISsoCodeRepository
             return Task.FromResult<SsoCode?>(null);
         }
     }
+}
+
+public class InMemoryAdminAuditLogRepository : IAdminAuditLogRepository
+{
+    private readonly ConcurrentQueue<AdminAuditLog> _logs = new();
+
+    public Task CreateAsync(AdminAuditLog log)
+    {
+        log.Id ??= ObjectId.GenerateNewId().ToString();
+        if (log.CreatedAt == default) log.CreatedAt = DateTime.UtcNow;
+        _logs.Enqueue(log);
+        return Task.CompletedTask;
+    }
+
+    public Task<List<AdminAuditLog>> GetByTargetUserIdAsync(string targetUserId, int limit = 50) =>
+        Task.FromResult(_logs.Where(l => l.TargetUserId == targetUserId)
+            .OrderByDescending(l => l.CreatedAt)
+            .ThenByDescending(l => l.Id, StringComparer.Ordinal)
+            .Take(limit)
+            .ToList());
+
+    public Task<List<AdminAuditLog>> GetRecentAsync(int limit = 50) =>
+        Task.FromResult(_logs
+            .OrderByDescending(l => l.CreatedAt)
+            .ThenByDescending(l => l.Id, StringComparer.Ordinal)
+            .Take(limit)
+            .ToList());
 }
 
 public class InMemoryPaymentRepository : IPaymentRepository

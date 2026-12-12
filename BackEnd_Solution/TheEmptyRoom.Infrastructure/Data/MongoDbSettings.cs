@@ -12,4 +12,5 @@ public class MongoDbSettings
     public string NewsPostsCollectionName { get; set; } = "NewsPosts";
     public string OtpTokensCollectionName { get; set; } = "OtpTokens";
     public string SsoCodesCollectionName { get; set; } = "SsoCodes";
+    public string AdminAuditLogsCollectionName { get; set; } = "admin_audit_logs";
 }

@@ -34,7 +34,6 @@ public class AdminStoreController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<AdminStoreStatsResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetStoreStats()
     {
-        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var allPayments = await _paymentRepository.GetAllPaymentsAsync();
         var allSkins = await _skinRepository.GetAllAsync();
 
@@ -66,7 +65,6 @@ public class AdminStoreController : ControllerBase
         if (page < 1) page = 1;
         if (limit < 1 || limit > 100) limit = 10;
 
-        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
         var (payments, totalCount) = await _paymentRepository.GetOrdersAsync(page, limit, search, status);
 
         var orderResponses = payments.Select(p => new PaymentResponse

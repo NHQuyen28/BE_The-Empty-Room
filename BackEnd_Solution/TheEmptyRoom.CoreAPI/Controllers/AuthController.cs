@@ -307,32 +307,6 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Legacy/Direct Email Verification endpoint. Use POST /api/auth/verify-otp instead.
-    /// </summary>
-    [Obsolete("Use /api/auth/verify-otp instead")]
-    [HttpPost("verify-email")]
-    [EnableRateLimiting("otp-limiter")]
-    public async Task<IActionResult> VerifyEmail([FromBody] VerifyOtpRequest request)
-    {
-        try
-        {
-#pragma warning disable CS0618
-            bool isValid = await _authService.VerifyEmailAsync(request.Email, request.OTPCode);
-#pragma warning restore CS0618
-            if (!isValid)
-                return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked verification code."));
-
-            return Ok(ApiResponse<string?>.Ok(null, "Email verified successfully! You can now log in."));
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Unexpected error in VerifyEmail.");
-            return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<object>.Fail("An unexpected error occurred during email verification."));
-        }
-    }
-
-    /// <summary>
     /// Request password reset OTP.
     /// </summary>
     [HttpPost("forgot-password")]

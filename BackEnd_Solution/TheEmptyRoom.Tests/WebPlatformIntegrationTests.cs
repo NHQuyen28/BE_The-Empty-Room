@@ -175,8 +175,17 @@ public class WebPlatformIntegrationTests
         var tokenA = await LoginAndGetTokenAsync(client, "user_a", "Password123!");
         var crossRes = await client.SendAsync(Authorized(HttpMethod.Get, $"/api/users/{userB.Id}", tokenA));
         Assert.Equal(HttpStatusCode.OK, crossRes.StatusCode);
-        var body = await crossRes.Content.ReadFromJsonAsync<ApiResponse<UserResponse>>(JsonOpts);
-        Assert.Equal(string.Empty, body!.Data!.Email);
+        using var doc = JsonDocument.Parse(await crossRes.Content.ReadAsStringAsync());
+        var data = doc.RootElement.GetProperty("data");
+        Assert.Equal(userB.Id, data.GetProperty("id").GetString());
+        Assert.Equal("user_b", data.GetProperty("username").GetString());
+        Assert.False(data.TryGetProperty("email", out _));
+        Assert.False(data.TryGetProperty("ownedItemKeys", out _));
+        Assert.False(data.TryGetProperty("totalSpent", out _));
+        Assert.False(data.TryGetProperty("orderCount", out _));
+        Assert.False(data.TryGetProperty("banInfo", out _));
+        Assert.False(data.TryGetProperty("status", out _));
+        Assert.False(data.TryGetProperty("role", out _));
     }
 
     #endregion

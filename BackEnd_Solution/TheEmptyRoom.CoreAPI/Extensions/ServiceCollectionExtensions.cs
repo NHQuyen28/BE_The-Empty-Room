@@ -60,6 +60,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
         services.AddScoped<ISsoCodeRepository, SsoCodeRepository>();
+        services.AddScoped<IAdminAuditLogRepository, AdminAuditLogRepository>();
         services.AddScoped<IOtpService, OtpService>();
         services.AddScoped<ISessionService, SessionService>();
         services.AddScoped<ISsoService, SsoService>();

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using MongoDB.Bson;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Interfaces;
@@ -15,13 +16,16 @@ public class AdminUsersController : ControllerBase
 {
     private readonly IUserRepository _userRepository;
     private readonly IPaymentRepository _paymentRepository;
+    private readonly IAdminAuditLogRepository? _auditLogRepository;
 
     public AdminUsersController(
         IUserRepository userRepository,
-        IPaymentRepository paymentRepository)
+        IPaymentRepository paymentRepository,
+        IAdminAuditLogRepository? auditLogRepository = null)
     {
         _userRepository = userRepository;
         _paymentRepository = paymentRepository;
+        _auditLogRepository = auditLogRepository;
     }
 
     [HttpGet]
@@ -37,7 +41,7 @@ public class AdminUsersController : ControllerBase
 
         var (users, totalCount) = await _userRepository.GetUsersAsync(page, limit, search, status);
 
-        var userResponses = users.Select(user => MapToUserResponse(user)).ToList();
+        var userResponses = users.Select(MapToUserResponse).ToList();
         var pagedResponse = PagedResponse<UserResponse>.Create(userResponses, page, limit, totalCount);
 
         return Ok(ApiResponse<PagedResponse<UserResponse>>.Ok(pagedResponse, "Users retrieved successfully."));
@@ -50,25 +54,26 @@ public class AdminUsersController : ControllerBase
     {
         User? user = null;
 
-        // Support "me" or FE mock avatar link "USR-8901"
-        if (string.Equals(id, "me", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(id, "USR-8901", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(id, "me", StringComparison.OrdinalIgnoreCase))
         {
-            var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var currentUserId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
             if (!string.IsNullOrEmpty(currentUserId))
             {
                 user = await _userRepository.GetByIdAsync(currentUserId);
             }
         }
-
-        user ??= await _userRepository.GetByIdAsync(id);
-        if (user == null)
+        else if (ObjectId.TryParse(id, out _))
         {
-            return NotFound(ApiResponse<object>.Fail($"User với ID hoặc Username '{id}' không tồn tại."));
+            user = await _userRepository.GetByIdAsync(id);
         }
 
-        await _paymentRepository.ExpirePendingPaymentsAsync(DateTime.UtcNow);
-        var payments = await _paymentRepository.GetByUserIdAsync(user.Id ?? id);
+        if (user == null)
+        {
+            return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
+        }
+
+        // Pending payment expiry is handled asynchronously by PaymentExpiryBackgroundService (no write side-effect on GET).
+        var payments = await _paymentRepository.GetByUserIdAsync(user.Id!);
         var orderResponses = payments.Select(p => new PaymentResponse
         {
             Id = p.Id ?? string.Empty,
@@ -110,12 +115,32 @@ public class AdminUsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
         }
 
+        var normalizedNewRole = request.Role?.Trim().ToLowerInvariant();
+        var normalizedNewStatus = request.Status?.Trim().ToUpperInvariant();
+
+        var isRoleDemoted = string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(normalizedNewRole, "user", StringComparison.Ordinal);
+        var isBecomingBanned = string.Equals(normalizedNewStatus, "BANNED", StringComparison.Ordinal);
+        var shouldRevokeSessions = isRoleDemoted || isBecomingBanned;
+
         var updatedUser = await _userRepository.AdminUpdateUserFieldsAsync(
             user.Id!,
             request.Role,
             request.Status,
             request.DisplayName,
-            request.Bio) ?? user;
+            request.Bio,
+            revokeSessions: shouldRevokeSessions) ?? user;
+
+        await WriteAuditLogAsync(new AdminAuditLog
+        {
+            AdminId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system",
+            AdminUsername = User?.FindFirstValue(ClaimTypes.Name),
+            Action = AdminAuditActions.UpdateUser,
+            TargetUserId = user.Id!,
+            TargetUsername = user.Username,
+            Details = $"Role: {user.Role}->{updatedUser.Role}, Status: {user.Status}->{updatedUser.Status}, RevokedSessions: {shouldRevokeSessions}",
+            CreatedAt = DateTime.UtcNow
+        });
 
         return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(updatedUser), "User updated successfully."));
     }
@@ -123,6 +148,7 @@ public class AdminUsersController : ControllerBase
     [HttpPost("{id}/ban")]
     [ProducesResponseType(typeof(ApiResponse<UserResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> BanUser(string id, [FromBody] BanUserRequest request)
     {
@@ -130,6 +156,22 @@ public class AdminUsersController : ControllerBase
         if (user == null)
         {
             return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
+        }
+
+        var currentAdminId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrWhiteSpace(currentAdminId) &&
+            string.Equals(user.Id, currentAdminId, StringComparison.Ordinal))
+        {
+            return BadRequest(ApiResponse<object>.Fail(
+                "Quản trị viên không thể tự khóa tài khoản của chính mình.",
+                errorCode: AuthErrorCodes.AdminCannotBanSelf));
+        }
+
+        if (string.Equals(user.Role, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, ApiResponse<object>.Fail(
+                "Không thể khóa tài khoản quản trị viên khác.",
+                errorCode: AuthErrorCodes.AdminCannotBanAdmin));
         }
 
         var bannedAt = DateTime.UtcNow;
@@ -176,6 +218,20 @@ public class AdminUsersController : ControllerBase
 
         var bannedUser = await _userRepository.BanUserAndRevokeSessionsAsync(user.Id!, banInfo) ?? user;
 
+        await WriteAuditLogAsync(new AdminAuditLog
+        {
+            AdminId = currentAdminId ?? "system",
+            AdminUsername = User?.FindFirstValue(ClaimTypes.Name),
+            Action = AdminAuditActions.BanUser,
+            TargetUserId = user.Id!,
+            TargetUsername = user.Username,
+            Reason = banInfo.Reason,
+            Duration = banInfo.Duration,
+            BannedUntil = banInfo.BannedUntil,
+            Details = banInfo.Note,
+            CreatedAt = bannedAt
+        });
+
         return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(bannedUser), $"Đã khóa tài khoản người dùng '{bannedUser.Username}'."));
     }
 
@@ -192,7 +248,25 @@ public class AdminUsersController : ControllerBase
 
         var unbannedUser = await _userRepository.UnbanUserAsync(user.Id!) ?? user;
 
+        await WriteAuditLogAsync(new AdminAuditLog
+        {
+            AdminId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system",
+            AdminUsername = User?.FindFirstValue(ClaimTypes.Name),
+            Action = AdminAuditActions.UnbanUser,
+            TargetUserId = user.Id!,
+            TargetUsername = user.Username,
+            CreatedAt = DateTime.UtcNow
+        });
+
         return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(unbannedUser), $"Đã mở khóa tài khoản người dùng '{unbannedUser.Username}'."));
+    }
+
+    private async Task WriteAuditLogAsync(AdminAuditLog log)
+    {
+        if (_auditLogRepository != null)
+        {
+            await _auditLogRepository.CreateAsync(log);
+        }
     }
 
     private static UserResponse MapToUserResponse(User user)

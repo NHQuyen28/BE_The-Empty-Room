@@ -16,15 +16,25 @@ public class UserRepository : IUserRepository
         _context = context;
     }
 
+    private static readonly FindOptions CaseInsensitiveFindOptions = new()
+    {
+        Collation = MongoDbContext.CaseInsensitiveCollation
+    };
+
+    private static readonly SortDefinition<User> DefaultCreatedAtSort = Builders<User>.Sort
+        .Descending(u => u.CreatedAt)
+        .Descending(u => u.Id);
+
     public async Task<List<User>> GetAllAsync()
     {
-        return await _context.Users.Find(_ => true).ToListAsync();
+        return await _context.Users.Find(_ => true).Sort(DefaultCreatedAtSort).ToListAsync();
     }
 
     public async Task<List<User>> GetAllAsync(int page, int pageSize)
     {
         return await _context.Users
             .Find(_ => true)
+            .Sort(DefaultCreatedAtSort)
             .Skip((page - 1) * pageSize)
             .Limit(pageSize)
             .ToListAsync();
@@ -32,28 +42,15 @@ public class UserRepository : IUserRepository
 
     public async Task<User?> GetByIdAsync(string id, IClientSessionHandle? session = null)
     {
-        if (string.IsNullOrWhiteSpace(id)) return null;
-
-        if (ObjectId.TryParse(id, out _))
+        if (string.IsNullOrWhiteSpace(id) || !ObjectId.TryParse(id, out _))
         {
-            var query = session is not null
-                ? _context.Users.Find(session, u => u.Id == id)
-                : _context.Users.Find(u => u.Id == id);
-            return await query.FirstOrDefaultAsync();
+            return null;
         }
 
-        // Support special FE mock ID "USR-8901" (Admin root alias)
-        if (string.Equals(id, "USR-8901", StringComparison.OrdinalIgnoreCase))
-        {
-            var adminQuery = session is not null
-                ? _context.Users.Find(session, u => u.Role == "admin")
-                : _context.Users.Find(u => u.Role == "admin");
-            var adminUser = await adminQuery.FirstOrDefaultAsync();
-            if (adminUser != null) return adminUser;
-        }
-
-        // Fallback: If not a valid ObjectId, search by username or email
-        return await GetByUsernameAsync(id) ?? await GetByEmailAsync(id);
+        var query = session is not null
+            ? _context.Users.Find(session, u => u.Id == id)
+            : _context.Users.Find(u => u.Id == id);
+        return await query.FirstOrDefaultAsync();
     }
 
     private static BsonRegularExpression ExactCaseInsensitiveRegex(string value)
@@ -63,46 +60,51 @@ public class UserRepository : IUserRepository
 
     public async Task<User?> GetByUsernameAsync(string username)
     {
-        var filter = Builders<User>.Filter.Regex(u => u.Username, ExactCaseInsensitiveRegex(username));
-        return await _context.Users.Find(filter).FirstOrDefaultAsync();
+        if (string.IsNullOrWhiteSpace(username)) return null;
+        var filter = Builders<User>.Filter.Eq(u => u.Username, username.Trim());
+        return await _context.Users.Find(filter, CaseInsensitiveFindOptions).FirstOrDefaultAsync();
     }
 
     public async Task<User?> GetByEmailAsync(string email)
     {
-        var filter = Builders<User>.Filter.Regex(u => u.Email, ExactCaseInsensitiveRegex(email));
-        return await _context.Users.Find(filter).FirstOrDefaultAsync();
+        if (string.IsNullOrWhiteSpace(email)) return null;
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        var filter = Builders<User>.Filter.Eq(u => u.Email, normalizedEmail);
+        return await _context.Users.Find(filter, CaseInsensitiveFindOptions).FirstOrDefaultAsync();
     }
 
     public async Task<User?> GetByUsernameOrEmailAsync(string identifier)
     {
-        var regex = ExactCaseInsensitiveRegex(identifier);
+        if (string.IsNullOrWhiteSpace(identifier)) return null;
+        var trimmed = identifier.Trim();
+        var normalizedEmail = trimmed.ToLowerInvariant();
         var filter = Builders<User>.Filter.Or(
-            Builders<User>.Filter.Regex(u => u.Username, regex),
-            Builders<User>.Filter.Regex(u => u.Email, regex));
-        return await _context.Users.Find(filter).FirstOrDefaultAsync();
+            Builders<User>.Filter.Eq(u => u.Username, trimmed),
+            Builders<User>.Filter.Eq(u => u.Email, normalizedEmail));
+        return await _context.Users.Find(filter, CaseInsensitiveFindOptions).FirstOrDefaultAsync();
     }
 
     public async Task<bool> ExistsByUsernameAsync(string username)
     {
-        var filter = Builders<User>.Filter.Regex(u => u.Username, ExactCaseInsensitiveRegex(username));
-        return await _context.Users.Find(filter).AnyAsync();
+        if (string.IsNullOrWhiteSpace(username)) return false;
+        var filter = Builders<User>.Filter.Eq(u => u.Username, username.Trim());
+        return await _context.Users.Find(filter, CaseInsensitiveFindOptions).AnyAsync();
     }
 
     public async Task<bool> ExistsByEmailAsync(string email)
     {
-        var filter = Builders<User>.Filter.Regex(u => u.Email, ExactCaseInsensitiveRegex(email));
-        return await _context.Users.Find(filter).AnyAsync();
+        if (string.IsNullOrWhiteSpace(email)) return false;
+        var normalizedEmail = email.Trim().ToLowerInvariant();
+        var filter = Builders<User>.Filter.Eq(u => u.Email, normalizedEmail);
+        return await _context.Users.Find(filter, CaseInsensitiveFindOptions).AnyAsync();
     }
 
     public async Task<User> CreateAsync(User user)
     {
+        user.Username = user.Username.Trim();
+        user.Email = user.Email.Trim().ToLowerInvariant();
         await _context.Users.InsertOneAsync(user);
         return user;
-    }
-
-    public async Task UpdateAsync(User user)
-    {
-        await _context.Users.ReplaceOneAsync(u => u.Id == user.Id, user);
     }
 
     private static readonly TimeSpan DefaultOnlineTtl = TimeSpan.FromSeconds(90);
@@ -367,9 +369,10 @@ public class UserRepository : IUserRepository
             new FindOneAndUpdateOptions<User> { ReturnDocument = ReturnDocument.After });
     }
 
-    public async Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio)
+    public async Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio, bool revokeSessions = false)
     {
         var updates = new List<UpdateDefinition<User>>();
+        var shouldRevoke = revokeSessions;
 
         if (!string.IsNullOrWhiteSpace(role))
         {
@@ -388,18 +391,23 @@ public class UserRepository : IUserRepository
                 updates.Add(Builders<User>.Update.Set(u => u.Status, normalizedStatus));
                 if (normalizedStatus == "BANNED")
                 {
-                    updates.Add(Builders<User>.Update.Set(u => u.IsWebOnline, false));
-                    updates.Add(Builders<User>.Update.Set(u => u.IsGameOnline, false));
-                    updates.Add(Builders<User>.Update.Unset(u => u.WebLastSeenAt));
-                    updates.Add(Builders<User>.Update.Unset(u => u.GameLastSeenAt));
-                    updates.Add(Builders<User>.Update.Unset(u => u.ActiveWebSessionId));
-                    updates.Add(Builders<User>.Update.Unset(u => u.ActiveGameSessionId));
+                    shouldRevoke = true;
                 }
                 else
                 {
                     updates.Add(Builders<User>.Update.Unset(u => u.BanInfo));
                 }
             }
+        }
+
+        if (shouldRevoke)
+        {
+            updates.Add(Builders<User>.Update.Set(u => u.IsWebOnline, false));
+            updates.Add(Builders<User>.Update.Set(u => u.IsGameOnline, false));
+            updates.Add(Builders<User>.Update.Unset(u => u.WebLastSeenAt));
+            updates.Add(Builders<User>.Update.Unset(u => u.GameLastSeenAt));
+            updates.Add(Builders<User>.Update.Unset(u => u.ActiveWebSessionId));
+            updates.Add(Builders<User>.Update.Unset(u => u.ActiveGameSessionId));
         }
 
         if (bio != null)
@@ -540,7 +548,7 @@ public class UserRepository : IUserRepository
 
         var items = await _context.Users
             .Find(filter)
-            .SortByDescending(u => u.CreatedAt)
+            .Sort(DefaultCreatedAtSort)
             .Skip(skip)
             .Limit(limit)
             .ToListAsync();
@@ -563,7 +571,7 @@ public class UserRepository : IUserRepository
     {
         return await _context.Users
             .Find(_ => true)
-            .SortByDescending(u => u.CreatedAt)
+            .Sort(DefaultCreatedAtSort)
             .Limit(limit)
             .ToListAsync();
     }
