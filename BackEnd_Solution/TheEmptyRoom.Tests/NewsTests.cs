@@ -236,8 +236,8 @@ public class NewsTests
             new() { Id = "60c72b2f9b1d8b2bad8e9992", Title = "Post 2", Status = "published" }
         };
 
-        _newsRepoMock.Setup(r => r.GetAllAsync("patch", "all", "anomaly"))
-            .ReturnsAsync(mockPosts);
+        _newsRepoMock.Setup(r => r.GetPagedAsync("patch", "all", "anomaly", 1, 50))
+            .ReturnsAsync((mockPosts, 2L));
 
         // Act
         var result = await _adminNewsController.GetAllNews("patch", "all", "anomaly");

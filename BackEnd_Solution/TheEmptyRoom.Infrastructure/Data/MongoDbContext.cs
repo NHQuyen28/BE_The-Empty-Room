@@ -60,6 +60,9 @@ public class MongoDbContext
     public IMongoCollection<AdminAuditLog> AdminAuditLogs =>
         _database.GetCollection<AdminAuditLog>(_settings.AdminAuditLogsCollectionName);
 
+    public IMongoCollection<PaymentReconciliation> PaymentReconciliations =>
+        _database.GetCollection<PaymentReconciliation>(_settings.PaymentReconciliationsCollectionName);
+
     public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
@@ -123,6 +126,16 @@ public class MongoDbContext
             var paymentStatusExpiryIndex = Builders<Models.Payment>.IndexKeys
                 .Ascending(p => p.Status)
                 .Ascending(p => p.ExpiryTime);
+            var paymentCreatedAtIdIndex = Builders<Models.Payment>.IndexKeys
+                .Descending(p => p.CreatedAt)
+                .Descending(p => p.Id);
+            var paymentUserIdCreatedAtIndex = Builders<Models.Payment>.IndexKeys
+                .Ascending(p => p.UserId)
+                .Descending(p => p.CreatedAt)
+                .Descending(p => p.Id);
+            var paymentActivePendingUserItemIndex = Builders<Models.Payment>.IndexKeys
+                .Ascending(p => p.UserId)
+                .Ascending(p => p.ItemKey);
 
             Payments.Indexes.CreateMany(new[]
             {
@@ -137,7 +150,21 @@ public class MongoDbContext
                     new CreateIndexOptions { Name = "ix_payments_status" }),
                 new CreateIndexModel<Models.Payment>(
                     paymentStatusExpiryIndex,
-                    new CreateIndexOptions { Name = "ix_payments_status_expiry_time" })
+                    new CreateIndexOptions { Name = "ix_payments_status_expiry_time" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentCreatedAtIdIndex,
+                    new CreateIndexOptions { Name = "ix_payments_created_at_id" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentUserIdCreatedAtIndex,
+                    new CreateIndexOptions { Name = "ix_payments_userid_created_at" }),
+                new CreateIndexModel<Models.Payment>(
+                    paymentActivePendingUserItemIndex,
+                    new CreateIndexOptions<Models.Payment>
+                    {
+                        Unique = true,
+                        Name = "ux_payments_active_pending_user_item",
+                        PartialFilterExpression = Builders<Models.Payment>.Filter.Eq(p => p.Status, PaymentStatus.Pending)
+                    })
             });
 
             // Backfill expiryTime = createdAt + 5 minutes for legacy Payment documents missing expiryTime
@@ -322,6 +349,28 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "AdminAuditLogs index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var reconOrderCodeKeys = Builders<PaymentReconciliation>.IndexKeys.Ascending(r => r.OrderCode);
+            var reconReviewCreatedKeys = Builders<PaymentReconciliation>.IndexKeys
+                .Ascending(r => r.NeedsManualReview)
+                .Descending(r => r.CreatedAt);
+
+            PaymentReconciliations.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<PaymentReconciliation>(
+                    reconOrderCodeKeys,
+                    new CreateIndexOptions { Name = "ix_payment_reconciliations_order_code" }),
+                new CreateIndexModel<PaymentReconciliation>(
+                    reconReviewCreatedKeys,
+                    new CreateIndexOptions { Name = "ix_payment_reconciliations_review_created_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "PaymentReconciliations index creation skipped or encountered an issue.");
         }
     }
 

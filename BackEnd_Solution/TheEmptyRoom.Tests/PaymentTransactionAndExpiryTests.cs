@@ -374,23 +374,22 @@ public class PaymentTransactionAndExpiryTests
         var payRepo = new Mock<IPaymentRepository>();
         var userRepo = new Mock<IUserRepository>();
 
-        payRepo.Setup(r => r.ExpirePendingPaymentsAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(0);
-        payRepo.Setup(r => r.GetAllPaymentsAsync()).ReturnsAsync(new List<Payment>
+        payRepo.Setup(r => r.GetStoreStatsAsync()).ReturnsAsync(new PaymentAggregateStats
         {
-            new() { Amount = 100000, Status = PaymentStatus.Paid },
-            new() { Amount = 50000, Status = PaymentStatus.Pending },
-            new() { Amount = 40000, Status = PaymentStatus.Cancelled },
-            new() { Amount = 30000, Status = PaymentStatus.Failed },
-            new() { Amount = 20000, Status = PaymentStatus.LegacyFailed }
+            TotalRevenue = 100000,
+            TotalOrders = 5,
+            SuccessOrders = 1,
+            PendingOrders = 1,
+            CancelledOrders = 1,
+            FailedOrders = 2,
+            PayingUsersCount = 1
         });
         payRepo.Setup(r => r.GetRecentPaymentsAsync(10)).ReturnsAsync(new List<Payment>
         {
             new() { Id = "p-fail", OrderCode = 9001, Username = "u1", ItemName = "Soldier", Amount = 30000, Status = PaymentStatus.Failed, Note = PaymentRepository.ExpiredNote, CreatedAt = DateTime.UtcNow },
             new() { Id = "p-cancel", OrderCode = 9002, Username = "u2", ItemName = "Vanguard", Amount = 40000, Status = PaymentStatus.Cancelled, CreatedAt = DateTime.UtcNow.AddSeconds(-10) }
         });
-        userRepo.Setup(r => r.GetTotalUsersCountAsync()).ReturnsAsync(10);
-        userRepo.Setup(r => r.GetPayingUsersCountAsync()).ReturnsAsync(1);
+        userRepo.Setup(r => r.GetActiveNonAdminUsersCountAsync()).ReturnsAsync(10);
         userRepo.Setup(r => r.GetRecentUsersAsync(10)).ReturnsAsync(new List<User>());
 
         var dashboard = new AdminDashboardService(payRepo.Object, userRepo.Object);

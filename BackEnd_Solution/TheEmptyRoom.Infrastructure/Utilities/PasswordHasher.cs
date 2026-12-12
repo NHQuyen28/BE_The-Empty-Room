@@ -1,4 +1,4 @@
-namespace TheEmptyRoom.Infrastructure.Ultilities;
+namespace TheEmptyRoom.Infrastructure.Utilities;
 
 public static class PasswordHasher
 {

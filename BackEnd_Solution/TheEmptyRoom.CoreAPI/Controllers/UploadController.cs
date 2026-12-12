@@ -11,10 +11,12 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class UploadController : ControllerBase
 {
     private readonly IFileStorageService _fileStorageService;
+    private readonly ILogger<UploadController>? _logger;
 
-    public UploadController(IFileStorageService fileStorageService)
+    public UploadController(IFileStorageService fileStorageService, ILogger<UploadController>? logger = null)
     {
         _fileStorageService = fileStorageService;
+        _logger = logger;
     }
 
     [HttpPost("image")]
@@ -39,7 +41,13 @@ public class UploadController : ControllerBase
         }
         catch (Exception ex)
         {
-            return StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Fail($"Lỗi trong quá trình lưu trữ tệp: {ex.Message}"));
+            _logger?.LogError(ex, "Unexpected error uploading image '{FileName}'. TraceId={TraceId}", file.FileName, HttpContext?.TraceIdentifier);
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail(
+                    "Đã xảy ra lỗi hệ thống trong quá trình lưu trữ tệp. Vui lòng thử lại sau.",
+                    errorCode: AuthErrorCodes.InternalServerError,
+                    traceId: HttpContext?.TraceIdentifier));
         }
     }
 
@@ -74,7 +82,13 @@ public class UploadController : ControllerBase
         }
         catch (Exception ex)
         {
-            return StatusCode(StatusCodes.Status500InternalServerError, ApiResponse<object>.Fail($"Lỗi trong quá trình lưu trữ tệp: {ex.Message}"));
+            _logger?.LogError(ex, "Unexpected error uploading skin image '{FileName}' for skin '{SkinId}'. TraceId={TraceId}", file.FileName, resolvedSkinId, HttpContext?.TraceIdentifier);
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail(
+                    "Đã xảy ra lỗi hệ thống trong quá trình lưu trữ tệp. Vui lòng thử lại sau.",
+                    errorCode: AuthErrorCodes.InternalServerError,
+                    traceId: HttpContext?.TraceIdentifier));
         }
     }
 }

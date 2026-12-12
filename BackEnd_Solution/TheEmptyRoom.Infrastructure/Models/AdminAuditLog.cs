@@ -13,6 +13,9 @@ public static class AdminAuditActions
     public const string UpdateSkinStatus = "UPDATE_SKIN_STATUS";
     public const string DeleteSkin = "DELETE_SKIN";
     public const string CancelOrder = "CANCEL_ORDER";
+    public const string CreateNews = "CREATE_NEWS";
+    public const string UpdateNews = "UPDATE_NEWS";
+    public const string DeleteNews = "DELETE_NEWS";
 }
 
 [BsonIgnoreExtraElements]

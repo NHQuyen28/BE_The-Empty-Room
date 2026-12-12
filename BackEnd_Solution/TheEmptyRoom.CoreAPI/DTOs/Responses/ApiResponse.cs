@@ -15,6 +15,11 @@ public static class AuthErrorCodes
     public const string SkinHasSales = "SKIN_HAS_SALES";
     public const string SkinInvalidStatus = "SKIN_INVALID_STATUS";
     public const string SkinInvalidPrice = "SKIN_INVALID_PRICE";
+    public const string PaymentPendingExists = "PAYMENT_PENDING_EXISTS";
+    public const string OrderAlreadyTerminal = "ORDER_ALREADY_TERMINAL";
+    public const string InternalServerError = "INTERNAL_SERVER_ERROR";
+    public const string AiServiceError = "AI_SERVICE_ERROR";
+    public const string NewsInvalidStatus = "NEWS_INVALID_STATUS";
 }
 
 public class ApiResponse<T>
@@ -27,11 +32,14 @@ public class ApiResponse<T>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ErrorCode { get; set; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TraceId { get; set; }
+
     public static ApiResponse<T> Ok(T? data, string message = "Success") =>
         new() { Success = true, Message = message, Data = data };
 
-    public static ApiResponse<T> Fail(string message, List<string>? errors = null, string? errorCode = null) =>
-        new() { Success = false, Message = message, Errors = errors ?? new List<string> { message }, ErrorCode = errorCode };
+    public static ApiResponse<T> Fail(string message, List<string>? errors = null, string? errorCode = null, string? traceId = null) =>
+        new() { Success = false, Message = message, Errors = errors ?? new List<string> { message }, ErrorCode = errorCode, TraceId = traceId };
 }
 
 /// <summary>

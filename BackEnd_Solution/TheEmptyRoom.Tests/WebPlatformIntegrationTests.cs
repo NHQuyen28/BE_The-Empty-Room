@@ -487,9 +487,13 @@ public class WebPlatformIntegrationTests
         var client = factory.CreateClient();
         var adminToken = await LoginAndGetTokenAsync(client, "admin_tr16", "AdminPass123!");
 
-        // pending -> failed via PayOS user cancel callback (transaction failed, NOT admin cancel)
+        // Anonymous PayOS redirect /api/payments/cancel MUST NOT mutate DB status (H2 security fix)
         var cancelCb = await client.GetAsync($"/api/payments/cancel?orderCode={pendingForGatewayAbort.OrderCode}");
         Assert.Equal(HttpStatusCode.OK, cancelCb.StatusCode);
+        Assert.Equal(PaymentStatus.Pending, (await factory.Payments.GetByOrderCodeAsync(pendingForGatewayAbort.OrderCode))!.Status);
+
+        // Transition pendingForGatewayAbort to Failed via server-side MarkFailedAsync (e.g. verified PayOS webhook/expiry)
+        await factory.Payments.MarkFailedAsync(pendingForGatewayAbort.OrderCode, "PayOS webhook failure");
         Assert.Equal(PaymentStatus.Failed, (await factory.Payments.GetByOrderCodeAsync(pendingForGatewayAbort.OrderCode))!.Status);
 
         // pending -> cancel via Admin manual cancel
@@ -497,14 +501,14 @@ public class WebPlatformIntegrationTests
         Assert.Equal(HttpStatusCode.OK, adminCancelPending.StatusCode);
         Assert.Equal(PaymentStatus.Cancelled, (await factory.Payments.GetByOrderCodeAsync(pendingForAdminCancel.OrderCode))!.Status);
 
-        // failed -> admin cancel rejected (404) — terminal state is immutable
+        // failed -> admin cancel rejected (409 Conflict) — terminal state is immutable
         var cancelFailed = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/admin/store/orders/{pendingForGatewayAbort.Id}/cancel", adminToken));
-        Assert.Equal(HttpStatusCode.NotFound, cancelFailed.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, cancelFailed.StatusCode);
         Assert.Equal(PaymentStatus.Failed, (await factory.Payments.GetByOrderCodeAsync(pendingForGatewayAbort.OrderCode))!.Status);
 
-        // success/Paid -> cancel rejected (404)
+        // success/Paid -> cancel rejected (409 Conflict)
         var cancelPaid = await client.SendAsync(Authorized(HttpMethod.Put, $"/api/admin/store/orders/{paidOrder.Id}/cancel", adminToken));
-        Assert.Equal(HttpStatusCode.NotFound, cancelPaid.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, cancelPaid.StatusCode);
         Assert.Equal(PaymentStatus.Paid, (await factory.Payments.GetByOrderCodeAsync(paidOrder.OrderCode))!.Status);
     }
 

@@ -439,7 +439,11 @@ public class UserRepository : IUserRepository
     public async Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null)
     {
         var normalizedKey = itemKey.Trim().ToLowerInvariant();
-        var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
+        // Atomic guard: only grant item and increment TotalSpent/OrderCount when user does NOT already own itemKey.
+        var filter = Builders<User>.Filter.And(
+            Builders<User>.Filter.Eq(u => u.Id, userId),
+            Builders<User>.Filter.Not(Builders<User>.Filter.Regex("ownedItemKeys", ExactCaseInsensitiveRegex(normalizedKey)))
+        );
         var update = Builders<User>.Update
             .AddToSet(u => u.OwnedItemKeys, normalizedKey)
             .Inc(u => u.TotalSpent, spentAmount)
@@ -561,10 +565,51 @@ public class UserRepository : IUserRepository
         return await _context.Users.CountDocumentsAsync(_ => true);
     }
 
+    public async Task<long> GetActiveNonAdminUsersCountAsync()
+    {
+        var filter = Builders<User>.Filter.And(
+            Builders<User>.Filter.Ne(u => u.Status, "PENDING"),
+            Builders<User>.Filter.Nin(u => u.Role, new[] { "admin", "ADMIN" })
+        );
+        return await _context.Users.CountDocumentsAsync(filter);
+    }
+
     public async Task<long> GetPayingUsersCountAsync()
     {
         var filter = Builders<User>.Filter.Gt(u => u.TotalSpent, 0);
         return await _context.Users.CountDocumentsAsync(filter);
+    }
+
+    public async Task<Dictionary<string, long>> GetDailyNewUsersAsync(DateTime startUtc, string timeZoneOffset = "+07:00")
+    {
+        var pipeline = new[]
+        {
+            new BsonDocument("$match", new BsonDocument("createdAt", new BsonDocument("$gte", startUtc))),
+            new BsonDocument("$group", new BsonDocument
+            {
+                {
+                    "_id",
+                    new BsonDocument("$dateToString", new BsonDocument
+                    {
+                        { "format", "%Y-%m-%d" },
+                        { "date", "$createdAt" },
+                        { "timezone", timeZoneOffset }
+                    })
+                },
+                { "count", new BsonDocument("$sum", 1) }
+            })
+        };
+
+        var docs = await _context.Users.Aggregate<BsonDocument>(pipeline).ToListAsync();
+        var result = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var doc in docs)
+        {
+            if (doc.TryGetValue("_id", out var key) && key.IsString && doc.TryGetValue("count", out var count))
+            {
+                result[key.AsString] = count.ToInt64();
+            }
+        }
+        return result;
     }
 
     public async Task<List<User>> GetRecentUsersAsync(int limit)

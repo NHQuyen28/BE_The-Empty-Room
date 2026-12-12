@@ -55,12 +55,57 @@ public class PaymentRepository : IPaymentRepository
             .FirstOrDefaultAsync();
     }
 
+    public async Task<Payment?> GetActivePendingByUserAndItemAsync(
+        string userId,
+        string itemKey,
+        DateTime utcNow,
+        IClientSessionHandle? session = null)
+    {
+        var normalizedKey = itemKey.Trim().ToLowerInvariant();
+        var baseFilter = Builders<Payment>.Filter.And(
+            Builders<Payment>.Filter.Eq(p => p.UserId, userId),
+            Builders<Payment>.Filter.Eq(p => p.ItemKey, normalizedKey),
+            PendingStatusFilter());
+
+        // Lazily expire any past-due pending order for this (userId, itemKey) so a stale pending record never blocks a new checkout.
+        var staleFilter = Builders<Payment>.Filter.And(baseFilter, PastDueFilter(utcNow));
+        var expireUpdate = Builders<Payment>.Update
+            .Set(p => p.Status, PaymentStatus.Failed)
+            .Set(p => p.Note, ExpiredNote);
+        if (session is not null)
+            await _context.Payments.UpdateManyAsync(session, staleFilter, expireUpdate);
+        else
+            await _context.Payments.UpdateManyAsync(staleFilter, expireUpdate);
+
+        var activeFilter = Builders<Payment>.Filter.And(baseFilter, NotPastDueFilter(utcNow));
+        var sort = Builders<Payment>.Sort.Descending(p => p.CreatedAt).Descending(p => p.Id);
+        var query = session is not null
+            ? _context.Payments.Find(session, activeFilter)
+            : _context.Payments.Find(activeFilter);
+        return await query.Sort(sort).FirstOrDefaultAsync();
+    }
+
     public async Task<List<Payment>> GetByUserIdAsync(string userId)
     {
         return await _context.Payments
             .Find(p => p.UserId == userId)
-            .SortByDescending(p => p.CreatedAt)
+            .Sort(Builders<Payment>.Sort.Descending(p => p.CreatedAt).Descending(p => p.Id))
             .ToListAsync();
+    }
+
+    public async Task<(List<Payment> Items, long TotalCount)> GetByUserIdPagedAsync(string userId, int page, int limit)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var filter = Builders<Payment>.Filter.Eq(p => p.UserId, userId);
+        var totalCount = await _context.Payments.CountDocumentsAsync(filter);
+        var items = await _context.Payments
+            .Find(filter)
+            .Sort(Builders<Payment>.Sort.Descending(p => p.CreatedAt).Descending(p => p.Id))
+            .Skip((safePage - 1) * safeLimit)
+            .Limit(safeLimit)
+            .ToListAsync();
+        return (items, totalCount);
     }
 
     private static FilterDefinition<Payment> PendingStatusFilter() =>
@@ -292,7 +337,7 @@ public class PaymentRepository : IPaymentRepository
 
         var items = await _context.Payments
             .Find(filter)
-            .SortByDescending(p => p.CreatedAt)
+            .Sort(Builders<Payment>.Sort.Descending(p => p.CreatedAt).Descending(p => p.Id))
             .Skip(skip)
             .Limit(limit)
             .ToListAsync();
@@ -302,11 +347,25 @@ public class PaymentRepository : IPaymentRepository
 
     public async Task<List<Payment>> GetRecentPaymentsAsync(int limit)
     {
-        return await _context.Payments
-            .Find(_ => true)
-            .SortByDescending(p => p.CreatedAt)
-            .Limit(limit)
-            .ToListAsync();
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        // Sort by effective activity timestamp (PaidAt ?? CreatedAt) DESC, _id DESC so newly paid orders never drop out of top N.
+        var pipeline = new[]
+        {
+            new BsonDocument("$addFields", new BsonDocument("_activityAt", new BsonDocument("$ifNull", new BsonArray
+            {
+                "$paidAt",
+                new BsonDocument("$ifNull", new BsonArray
+                {
+                    "$PaidAt",
+                    new BsonDocument("$ifNull", new BsonArray { "$createdAt", "$CreatedAt" })
+                })
+            }))),
+            new BsonDocument("$sort", new BsonDocument { { "_activityAt", -1 }, { "_id", -1 } }),
+            new BsonDocument("$limit", safeLimit),
+            new BsonDocument("$project", new BsonDocument("_activityAt", 0))
+        };
+
+        return await _context.Payments.Aggregate<Payment>(pipeline).ToListAsync();
     }
 
     public async Task<List<Payment>> GetAllPaymentsAsync()
@@ -339,6 +398,10 @@ public class PaymentRepository : IPaymentRepository
                         "$amount",
                         new BsonDocument("$ifNull", new BsonArray { "$Amount", new BsonDecimal128(0m) })
                     })
+                },
+                {
+                    "effectiveUserId",
+                    new BsonDocument("$ifNull", new BsonArray { "$userId", "$UserId" })
                 }
             }),
             new BsonDocument("$group", new BsonDocument
@@ -389,7 +452,26 @@ public class PaymentRepository : IPaymentRepository
                         1,
                         0
                     }))
+                },
+                {
+                    "payingUserIds",
+                    new BsonDocument("$addToSet", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$in", new BsonArray { "$normalizedStatus", new BsonArray { "success", "paid" } }),
+                        "$effectiveUserId",
+                        "$$REMOVE"
+                    }))
                 }
+            }),
+            new BsonDocument("$project", new BsonDocument
+            {
+                { "totalOrders", 1 },
+                { "totalRevenue", 1 },
+                { "successOrders", 1 },
+                { "pendingOrders", 1 },
+                { "cancelledOrders", 1 },
+                { "failedOrders", 1 },
+                { "payingUsersCount", new BsonDocument("$size", new BsonDocument("$ifNull", new BsonArray { "$payingUserIds", new BsonArray() })) }
             })
         };
 
@@ -406,8 +488,76 @@ public class PaymentRepository : IPaymentRepository
             SuccessOrders = doc.TryGetValue("successOrders", out var succ) ? succ.ToInt64() : 0,
             PendingOrders = doc.TryGetValue("pendingOrders", out var pend) ? pend.ToInt64() : 0,
             CancelledOrders = doc.TryGetValue("cancelledOrders", out var canc) ? canc.ToInt64() : 0,
-            FailedOrders = doc.TryGetValue("failedOrders", out var fail) ? fail.ToInt64() : 0
+            FailedOrders = doc.TryGetValue("failedOrders", out var fail) ? fail.ToInt64() : 0,
+            PayingUsersCount = doc.TryGetValue("payingUsersCount", out var payers) ? payers.ToInt64() : 0
         };
+    }
+
+    public async Task<Dictionary<string, decimal>> GetDailyRevenueAsync(DateTime startUtc, string timeZoneOffset = "+07:00")
+    {
+        var pipeline = new[]
+        {
+            new BsonDocument("$project", new BsonDocument
+            {
+                {
+                    "normalizedStatus",
+                    new BsonDocument("$toLower", new BsonDocument("$ifNull", new BsonArray
+                    {
+                        "$status",
+                        new BsonDocument("$ifNull", new BsonArray { "$Status", "" })
+                    }))
+                },
+                {
+                    "effectiveAmount",
+                    new BsonDocument("$ifNull", new BsonArray
+                    {
+                        "$amount",
+                        new BsonDocument("$ifNull", new BsonArray { "$Amount", new BsonDecimal128(0m) })
+                    })
+                },
+                {
+                    "effectiveDate",
+                    new BsonDocument("$ifNull", new BsonArray
+                    {
+                        "$paidAt",
+                        new BsonDocument("$ifNull", new BsonArray
+                        {
+                            "$PaidAt",
+                            new BsonDocument("$ifNull", new BsonArray { "$createdAt", "$CreatedAt" })
+                        })
+                    })
+                }
+            }),
+            new BsonDocument("$match", new BsonDocument
+            {
+                { "normalizedStatus", new BsonDocument("$in", new BsonArray { "success", "paid" }) },
+                { "effectiveDate", new BsonDocument("$gte", startUtc) }
+            }),
+            new BsonDocument("$group", new BsonDocument
+            {
+                {
+                    "_id",
+                    new BsonDocument("$dateToString", new BsonDocument
+                    {
+                        { "format", "%Y-%m-%d" },
+                        { "date", "$effectiveDate" },
+                        { "timezone", timeZoneOffset }
+                    })
+                },
+                { "revenue", new BsonDocument("$sum", "$effectiveAmount") }
+            })
+        };
+
+        var docs = await _context.Payments.Aggregate<BsonDocument>(pipeline).ToListAsync();
+        var result = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var doc in docs)
+        {
+            if (doc.TryGetValue("_id", out var key) && key.IsString && doc.TryGetValue("revenue", out var rev))
+            {
+                result[key.AsString] = ToDecimalSafe(rev);
+            }
+        }
+        return result;
     }
 
     private static decimal ToDecimalSafe(BsonValue value) => value.BsonType switch

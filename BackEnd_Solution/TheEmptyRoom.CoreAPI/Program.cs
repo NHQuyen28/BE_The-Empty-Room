@@ -1,8 +1,12 @@
+using System.Security.Claims;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.OpenApi.Models;
+using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.CoreAPI.Extensions;
+using TheEmptyRoom.Infrastructure.Interfaces;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -32,6 +36,20 @@ builder.Services.AddRateLimiter(options =>
         opt.QueueProcessingOrder = QueueProcessingOrder.OldestFirst;
         opt.QueueLimit = 0;
     });
+    options.AddPolicy("ai-limiter", httpContext =>
+    {
+        var partitionKey = httpContext.User?.FindFirstValue(ClaimTypes.NameIdentifier)
+            ?? httpContext.Connection.RemoteIpAddress?.ToString()
+            ?? "anonymous";
+
+        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 15,
+            Window = TimeSpan.FromMinutes(1),
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            QueueLimit = 0
+        });
+    });
 });
 
 builder.Services.AddControllers()
@@ -43,7 +61,7 @@ builder.Services.AddControllers()
                 .SelectMany(v => v.Errors)
                 .Select(e => e.ErrorMessage)
                 .ToList();
-            var response = TheEmptyRoom.CoreAPI.DTOs.Responses.ApiResponse<object>.Fail("Validation failed.", errors);
+            var response = ApiResponse<object>.Fail("Validation failed.", errors, traceId: context.HttpContext.TraceIdentifier);
             return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(response);
         };
     });
@@ -113,21 +131,36 @@ app.UseExceptionHandler(errorApp =>
 {
     errorApp.Run(async context =>
     {
+        var exceptionFeature = context.Features.Get<IExceptionHandlerPathFeature>();
+        var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("GlobalExceptionHandler");
+        logger.LogError(
+            exceptionFeature?.Error,
+            "Unhandled exception while processing {Method} {Path}. TraceId={TraceId}",
+            context.Request.Method,
+            exceptionFeature?.Path ?? context.Request.Path.Value,
+            context.TraceIdentifier);
+
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
         context.Response.ContentType = "application/json";
-        var response = TheEmptyRoom.CoreAPI.DTOs.Responses.ApiResponse<object>.Fail("An unexpected internal server error occurred.");
+        var response = ApiResponse<object>.Fail(
+            "An unexpected internal server error occurred.",
+            errorCode: AuthErrorCodes.InternalServerError,
+            traceId: context.TraceIdentifier);
         await context.Response.WriteAsJsonAsync(response);
     });
 });
 
-// Configure the HTTP request pipeline.
-// Enable Swagger in all environments (Development & Production)
-app.UseSwagger();
-app.UseSwaggerUI(options =>
+// Swagger is enabled ONLY in Development or when explicitly opted in via Swagger:Enabled=true.
+var swaggerEnabled = app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled");
+if (swaggerEnabled)
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "The Empty Room API v1");
-    options.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "The Empty Room API v1");
+        options.RoutePrefix = "swagger";
+    });
+}
 
 var forwardedHeadersOptions = new ForwardedHeadersOptions
 {
@@ -151,11 +184,40 @@ app.UseAuthorization();
 
 app.MapControllers();
 
-// Endpoint kiểm tra sức khỏe hệ thống (Keep-alive / UptimeRobot)
+// Liveness probe (fast 200 OK for Render / UptimeRobot)
 app.MapGet("/healthz", () => Results.Ok(new { status = "healthy", timestamp = DateTime.UtcNow })).AllowAnonymous();
 
-// Tự động điều hướng từ trang chủ "/" sang "/swagger" để không bị lỗi 404 khi vào backend
-app.MapGet("/", () => Results.Redirect("/swagger"));
+// Readiness probe (pings MongoDB with strict 2-second timeout)
+app.MapGet("/healthz/ready", async (IDatabaseHealthChecker healthChecker, CancellationToken requestAborted) =>
+{
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted);
+    cts.CancelAfter(TimeSpan.FromSeconds(2));
+    try
+    {
+        var ok = await healthChecker.PingAsync(cts.Token);
+        if (ok)
+        {
+            return Results.Ok(new { status = "ready", database = "connected", timestamp = DateTime.UtcNow });
+        }
+    }
+    catch
+    {
+        // Fall through to 503 Service Unavailable
+    }
+
+    return Results.Json(
+        new { status = "unhealthy", database = "disconnected", timestamp = DateTime.UtcNow },
+        statusCode: StatusCodes.Status503ServiceUnavailable);
+}).AllowAnonymous();
+
+if (swaggerEnabled)
+{
+    app.MapGet("/", () => Results.Redirect("/swagger")).AllowAnonymous();
+}
+else
+{
+    app.MapGet("/", () => Results.Ok(new { service = "The Empty Room API", status = "running" })).AllowAnonymous();
+}
 
 app.Lifetime.ApplicationStarted.Register(() =>
 {
@@ -178,7 +240,7 @@ static async Task BackfillDefaultSkinForUsersAsync(IServiceProvider services)
     try
     {
         using var scope = services.CreateScope();
-        var userRepo = scope.ServiceProvider.GetRequiredService<TheEmptyRoom.Infrastructure.Interfaces.IUserRepository>();
+        var userRepo = scope.ServiceProvider.GetRequiredService<IUserRepository>();
         var updatedCount = await userRepo.EnsureDefaultSkinForAllUsersAsync();
         var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("DefaultSkinBackfill");
         logger.LogInformation("Default skin '{DefaultSkin}' backfill completed. Updated {Count} users.",

@@ -1,6 +1,6 @@
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
-using TheEmptyRoom.Infrastructure.Ultilities;
+using TheEmptyRoom.Infrastructure.Utilities;
 
 namespace TheEmptyRoom.Infrastructure.Services;
 

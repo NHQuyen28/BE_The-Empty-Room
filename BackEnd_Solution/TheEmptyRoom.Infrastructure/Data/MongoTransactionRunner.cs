@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Interfaces;
@@ -8,16 +9,21 @@ public class MongoTransactionRunner : IMongoTransactionRunner
 {
     private readonly MongoDbContext _context;
     private readonly ILogger<MongoTransactionRunner> _logger;
+    private readonly IHostEnvironment? _environment;
 
     private static readonly TransactionOptions DefaultTransactionOptions = new(
         readPreference: ReadPreference.Primary,
         readConcern: ReadConcern.Snapshot,
         writeConcern: WriteConcern.WMajority);
 
-    public MongoTransactionRunner(MongoDbContext context, ILogger<MongoTransactionRunner> logger)
+    public MongoTransactionRunner(
+        MongoDbContext context,
+        ILogger<MongoTransactionRunner> logger,
+        IHostEnvironment? environment = null)
     {
         _context = context;
         _logger = logger;
+        _environment = environment;
     }
 
     public async Task<T> ExecuteInTransactionAsync<T>(
@@ -34,18 +40,33 @@ public class MongoTransactionRunner : IMongoTransactionRunner
         }
         catch (NotSupportedException ex)
         {
-            _logger.LogWarning(
-                ex,
-                "MongoDB deployment does not support multi-document transactions (standalone server detected). Configure a replica set (e.g. MongoDB Atlas) for full ACID guarantees.");
-            return await operation(null, cancellationToken);
+            return await HandleUnsupportedTransactionAsync(operation, ex, cancellationToken);
         }
         catch (MongoCommandException ex) when (ex.Code == 20)
         {
-            _logger.LogWarning(
-                ex,
-                "MongoDB rejected transaction (error code 20: IllegalOperation — requires replica set or sharded cluster). Falling back to non-transactional execution.");
-            return await operation(null, cancellationToken);
+            return await HandleUnsupportedTransactionAsync(operation, ex, cancellationToken);
         }
+    }
+
+    internal async Task<T> HandleUnsupportedTransactionAsync<T>(
+        Func<IClientSessionHandle?, CancellationToken, Task<T>> operation,
+        Exception ex,
+        CancellationToken cancellationToken)
+    {
+        if (_environment?.IsProduction() == true)
+        {
+            _logger.LogCritical(
+                ex,
+                "MongoDB multi-document transactions are REQUIRED in Production. Refusing non-transactional fallback. Configure a MongoDB Replica Set / Atlas cluster.");
+            throw new InvalidOperationException(
+                "MongoDB multi-document transactions are required in Production (configure a Replica Set / Atlas cluster).",
+                ex);
+        }
+
+        _logger.LogWarning(
+            ex,
+            "MongoDB deployment does not support multi-document transactions in non-Production environment. Falling back to non-transactional execution.");
+        return await operation(null, cancellationToken);
     }
 
     public async Task ExecuteInTransactionAsync(

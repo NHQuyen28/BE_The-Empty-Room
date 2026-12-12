@@ -23,6 +23,8 @@ public class PayOSPaymentService : IPayOSPaymentService
     private readonly ILogger<PayOSPaymentService> _logger;
     private readonly IMongoTransactionRunner? _transactionRunner;
     private readonly IMemoryCache? _cache;
+    private readonly IPaymentReconciliationRepository? _reconciliationRepository;
+    private readonly PaymentSettings _paymentSettings;
 
     public PayOSPaymentService(
         PayOSClient client,
@@ -32,7 +34,9 @@ public class PayOSPaymentService : IPayOSPaymentService
         IUserRepository userRepository,
         ILogger<PayOSPaymentService> logger,
         IMongoTransactionRunner? transactionRunner = null,
-        IMemoryCache? cache = null)
+        IMemoryCache? cache = null,
+        IPaymentReconciliationRepository? reconciliationRepository = null,
+        IOptions<PaymentSettings>? paymentSettings = null)
     {
         _client = client;
         _settings = settings.Value;
@@ -42,6 +46,8 @@ public class PayOSPaymentService : IPayOSPaymentService
         _logger = logger;
         _transactionRunner = transactionRunner;
         _cache = cache;
+        _reconciliationRepository = reconciliationRepository;
+        _paymentSettings = paymentSettings?.Value ?? new PaymentSettings();
     }
 
     public bool IsConfigured => _settings.IsConfigured;
@@ -185,37 +191,81 @@ public class PayOSPaymentService : IPayOSPaymentService
             if (skin.HasChangedSince(expectedAmount, expectedVersion, expectedUpdatedAt))
                 throw new InvalidOperationException(Skin.ChangedOrUnavailableMessage);
 
-            var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 999);
-            while (await _paymentRepository.GetByOrderCodeAsync(orderCode, session) is not null)
-                orderCode++;
+            if (skin.Price < 2000m || skin.Price > int.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(skin.Price), "Giá trang phục không nằm trong ngưỡng hợp lệ của PayOS (2,000 đến 2,147,483,647 VND).");
 
-            var description = $"{_settings.DescriptionPrefix}{RandomNumberGenerator.GetInt32(100000, 1000000)}";
+            var utcNow = DateTime.UtcNow;
+            var existingPending = await _paymentRepository.GetActivePendingByUserAndItemAsync(
+                userId, skin.ItemKey, utcNow, session);
+            if (existingPending is not null)
+            {
+                throw new PendingPaymentExistsException(
+                    existingPending.OrderCode,
+                    existingPending.CheckoutUrl,
+                    existingPending.ExpiryTime ?? existingPending.GetEffectiveExpiryTime());
+            }
+
             // Always bill strictly from the authoritative DB price (never trust client-supplied Amount).
             var billedAmount = (int)Math.Round(skin.Price, MidpointRounding.AwayFromZero);
+            var pendingDuration = _paymentSettings.GetPendingDuration();
 
-            var createdAt = DateTime.UtcNow;
-            var expiryTime = createdAt.Add(Payment.PendingDuration);
-
-            var payment = new Payment
+            const int maxOrderCodeRetries = 5;
+            for (var attempt = 0; attempt < maxOrderCodeRetries; attempt++)
             {
-                UserId = userId,
-                Username = user.Username,
-                UserEmail = user.Email,
-                ItemKey = skin.ItemKey,
-                ItemName = skin.Name,
-                SkinVersion = skin.Version,
-                OrderCode = orderCode,
-                Amount = billedAmount,
-                PaymentGateway = "PayOS",
-                Description = description,
-                CheckoutUrl = string.Empty,
-                Status = PaymentStatus.Pending,
-                CreatedAt = createdAt,
-                ExpiryTime = expiryTime
-            };
+                var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 1000);
+                while (await _paymentRepository.GetByOrderCodeAsync(orderCode, session) is not null)
+                    orderCode++;
 
-            await _paymentRepository.CreateAsync(payment, session);
-            return payment;
+                var description = $"{_settings.DescriptionPrefix}{RandomNumberGenerator.GetInt32(100000, 1000000)}";
+                var createdAt = DateTime.UtcNow;
+                var expiryTime = createdAt.Add(pendingDuration);
+
+                var payment = new Payment
+                {
+                    UserId = userId,
+                    Username = user.Username,
+                    UserEmail = user.Email,
+                    ItemKey = skin.ItemKey,
+                    ItemName = skin.Name,
+                    SkinVersion = skin.Version,
+                    OrderCode = orderCode,
+                    Amount = billedAmount,
+                    PaymentGateway = "PayOS",
+                    Description = description,
+                    CheckoutUrl = string.Empty,
+                    Status = PaymentStatus.Pending,
+                    CreatedAt = createdAt,
+                    ExpiryTime = expiryTime
+                };
+
+                try
+                {
+                    await _paymentRepository.CreateAsync(payment, session);
+                    return payment;
+                }
+                catch (MongoWriteException ex) when (ex.WriteError?.Category == ServerErrorCategory.DuplicateKey || ex.WriteError?.Code == 11000)
+                {
+                    var dupMsg = ex.WriteError?.Message ?? ex.Message;
+                    if (dupMsg.Contains("ux_payments_active_pending_user_item", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var racedPending = await _paymentRepository.GetActivePendingByUserAndItemAsync(
+                            userId, skin.ItemKey, DateTime.UtcNow, session);
+                        throw new PendingPaymentExistsException(
+                            racedPending?.OrderCode ?? 0,
+                            racedPending?.CheckoutUrl ?? string.Empty,
+                            racedPending?.ExpiryTime);
+                    }
+
+                    if (attempt == maxOrderCodeRetries - 1)
+                        throw;
+
+                    _logger.LogWarning(
+                        "Duplicate OrderCode collision detected on attempt {Attempt}/{Max}. Regenerating orderCode.",
+                        attempt + 1, maxOrderCodeRetries);
+                }
+            }
+
+            throw new InvalidOperationException("Could not allocate a unique PayOS order code.");
         }
 
         var createdPayment = _transactionRunner is not null
@@ -269,10 +319,8 @@ public class PayOSPaymentService : IPayOSPaymentService
             return false;
         }
 
-        // Nhận diện webhook test xác thực kết nối từ PayOS Dashboard (OrderCode mặc định luôn là 123)
-        if (data.OrderCode == 123 ||
-            data.Description?.Contains("thử nghiệm", StringComparison.OrdinalIgnoreCase) == true ||
-            data.Description?.Contains("test", StringComparison.OrdinalIgnoreCase) == true)
+        // Nhận diện webhook test xác thực kết nối từ PayOS Dashboard CHỈ theo OrderCode == 123
+        if (data.OrderCode == 123)
         {
             _logger.LogInformation("Recognized PayOS confirmation test webhook for order {OrderCode}. Returning OK for PayOS Dashboard.", data.OrderCode);
             return true;
@@ -307,8 +355,9 @@ public class PayOSPaymentService : IPayOSPaymentService
 
         if (PaymentStatus.IsTerminal(payment.Status))
         {
+            await RecordLatePaidReconciliationAsync(payment, data.Reference, data.Code, data.Description);
             _logger.LogWarning(
-                "Late PAID webhook received for order {OrderCode} already in terminal status '{Status}'. Terminal state preserved; manual reconciliation required.",
+                "Late PAID webhook received for order {OrderCode} already in terminal status '{Status}'. Saved to PaymentReconciliations for manual review.",
                 data.OrderCode, payment.Status);
             return false;
         }
@@ -376,8 +425,18 @@ public class PayOSPaymentService : IPayOSPaymentService
             var userUpdated = await _userRepository.AddOwnedItemKeyAsync(payment.UserId, payment.ItemKey, payment.Amount, session);
             if (!userUpdated)
             {
-                throw new InvalidOperationException(
-                    $"Transaction aborted: User '{payment.UserId}' not found while fulfilling order {payment.OrderCode}.");
+                var existingUser = await _userRepository.GetByIdAsync(payment.UserId, session);
+                if (existingUser is null)
+                {
+                    throw new InvalidOperationException(
+                        $"Transaction aborted: User '{payment.UserId}' not found while fulfilling order {payment.OrderCode}.");
+                }
+
+                // User already owns itemKey (parallel order already fulfilled): do NOT double-credit TotalSpent/OrderCount/SalesCount.
+                _logger.LogWarning(
+                    "Order {OrderCode} marked paid, but user {UserId} already owns '{ItemKey}'. Skipping duplicate spend/sales increment.",
+                    payment.OrderCode, payment.UserId, payment.ItemKey);
+                return false;
             }
 
             await _skinRepository.IncrementSalesAsync(payment.ItemKey, payment.Amount, session);
@@ -391,9 +450,32 @@ public class PayOSPaymentService : IPayOSPaymentService
         if (completed)
         {
             _cache?.Remove(StoreCacheKeys.AdminStoreStats);
+            _cache?.Remove(StoreCacheKeys.AdminDashboardKpis);
         }
 
         return completed;
+    }
+
+    internal async Task RecordLatePaidReconciliationAsync(
+        Payment payment,
+        string? reference,
+        string? code,
+        string? description)
+    {
+        if (_reconciliationRepository == null) return;
+
+        var summary = $"code={code ?? "00"}; ref={reference ?? "n/a"}; desc={description ?? "n/a"}";
+        await _reconciliationRepository.CreateAsync(new PaymentReconciliation
+        {
+            OrderCode = payment.OrderCode,
+            UserId = payment.UserId,
+            ItemKey = payment.ItemKey,
+            Amount = payment.Amount,
+            RawStatus = payment.Status,
+            WebhookPayloadSummary = summary,
+            NeedsManualReview = true,
+            CreatedAt = DateTime.UtcNow
+        });
     }
 
     private async Task<Payment> ReloadPaymentAsync(long orderCode, Payment fallback)

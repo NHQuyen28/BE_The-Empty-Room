@@ -8,7 +8,7 @@ using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 using TheEmptyRoom.Infrastructure.Services;
-using TheEmptyRoom.Infrastructure.Ultilities;
+using TheEmptyRoom.Infrastructure.Utilities;
 using Xunit;
 
 namespace TheEmptyRoom.Tests;

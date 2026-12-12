@@ -14,7 +14,7 @@ using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 using TheEmptyRoom.Infrastructure.Repositories;
-using TheEmptyRoom.Infrastructure.Ultilities;
+using TheEmptyRoom.Infrastructure.Utilities;
 
 namespace TheEmptyRoom.Tests;
 
@@ -29,6 +29,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     public InMemoryOtpTokenRepository OtpTokens { get; } = new();
     public InMemorySsoCodeRepository SsoCodes { get; } = new();
     public InMemoryAdminAuditLogRepository AdminAuditLogs { get; } = new();
+    public InMemoryPaymentReconciliationRepository PaymentReconciliations { get; } = new();
+    public InMemoryDatabaseHealthChecker HealthChecker { get; } = new();
     public InMemoryPaymentRepository Payments { get; } = new();
     public InMemorySkinRepository Skins { get; } = new();
     public InMemoryNewsRepository News { get; } = new();
@@ -81,6 +83,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.RemoveAll<IOtpTokenRepository>();
             services.RemoveAll<ISsoCodeRepository>();
             services.RemoveAll<IAdminAuditLogRepository>();
+            services.RemoveAll<IPaymentReconciliationRepository>();
+            services.RemoveAll<IDatabaseHealthChecker>();
             services.RemoveAll<IPaymentRepository>();
             services.RemoveAll<ISkinRepository>();
             services.RemoveAll<INewsRepository>();
@@ -92,6 +96,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.AddSingleton<IOtpTokenRepository>(OtpTokens);
             services.AddSingleton<ISsoCodeRepository>(SsoCodes);
             services.AddSingleton<IAdminAuditLogRepository>(AdminAuditLogs);
+            services.AddSingleton<IPaymentReconciliationRepository>(PaymentReconciliations);
+            services.AddSingleton<IDatabaseHealthChecker>(HealthChecker);
             services.AddSingleton<IPaymentRepository>(Payments);
             services.AddSingleton<ISkinRepository>(Skins);
             services.AddSingleton<INewsRepository>(News);
@@ -544,10 +550,12 @@ public class InMemoryUserRepository : IUserRepository
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
         u.OwnedItemKeys ??= new List<string>();
         var normalizedKey = itemKey.Trim().ToLowerInvariant();
-        if (!u.OwnedItemKeys.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
+        // Atomic guard: never double-credit TotalSpent/OrderCount if user already owns itemKey.
+        if (u.OwnedItemKeys.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
         {
-            u.OwnedItemKeys.Add(normalizedKey);
+            return Task.FromResult(false);
         }
+        u.OwnedItemKeys.Add(normalizedKey);
         u.TotalSpent += spentAmount;
         u.OrderCount++;
         return Task.FromResult(true);
@@ -610,7 +618,20 @@ public class InMemoryUserRepository : IUserRepository
     }
 
     public Task<long> GetTotalUsersCountAsync() => Task.FromResult((long)_store.Count);
+    public Task<long> GetActiveNonAdminUsersCountAsync() =>
+        Task.FromResult((long)_store.Values.Count(u =>
+            !string.Equals(u.Status, "PENDING", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(u.Role, "admin", StringComparison.OrdinalIgnoreCase)));
     public Task<long> GetPayingUsersCountAsync() => Task.FromResult((long)_store.Values.Count(u => u.TotalSpent > 0));
+    public Task<Dictionary<string, long>> GetDailyNewUsersAsync(DateTime startUtc, string timeZoneOffset = "+07:00")
+    {
+        var offset = TimeSpan.FromHours(7);
+        var dict = _store.Values
+            .Where(u => u.CreatedAt >= startUtc)
+            .GroupBy(u => new DateTimeOffset(DateTime.SpecifyKind(u.CreatedAt, DateTimeKind.Utc)).ToOffset(offset).ToString("yyyy-MM-dd"))
+            .ToDictionary(g => g.Key, g => g.LongCount(), StringComparer.Ordinal);
+        return Task.FromResult(dict);
+    }
     public Task<List<User>> GetRecentUsersAsync(int limit) =>
         Task.FromResult(_store.Values.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id, StringComparer.Ordinal).Take(limit).ToList());
 }
@@ -799,8 +820,53 @@ public class InMemoryPaymentRepository : IPaymentRepository
     public Task<Payment?> GetByOrderCodeForUserAsync(long orderCode, string userId) =>
         Task.FromResult(_store.TryGetValue(orderCode, out var p) && p.UserId == userId ? p : null);
 
+    public Task<Payment?> GetActivePendingByUserAndItemAsync(string userId, string itemKey, DateTime utcNow, IClientSessionHandle? session = null)
+    {
+        var normalizedKey = itemKey.Trim().ToLowerInvariant();
+        lock (_lock)
+        {
+            foreach (var stale in _store.Values.Where(p =>
+                p.UserId == userId &&
+                string.Equals(p.ItemKey, normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                PaymentStatus.IsPending(p.Status) &&
+                p.IsExpired(utcNow)))
+            {
+                stale.Status = PaymentStatus.Failed;
+                stale.Note = PaymentRepository.ExpiredNote;
+            }
+
+            var active = _store.Values
+                .Where(p =>
+                    p.UserId == userId &&
+                    string.Equals(p.ItemKey, normalizedKey, StringComparison.OrdinalIgnoreCase) &&
+                    PaymentStatus.IsPending(p.Status) &&
+                    !p.IsExpired(utcNow))
+                .OrderByDescending(p => p.CreatedAt)
+                .ThenByDescending(p => p.Id, StringComparer.Ordinal)
+                .FirstOrDefault();
+
+            return Task.FromResult(active);
+        }
+    }
+
     public Task<List<Payment>> GetByUserIdAsync(string userId) =>
-        Task.FromResult(_store.Values.Where(p => p.UserId == userId).ToList());
+        Task.FromResult(_store.Values
+            .Where(p => p.UserId == userId)
+            .OrderByDescending(p => p.CreatedAt)
+            .ThenByDescending(p => p.Id, StringComparer.Ordinal)
+            .ToList());
+
+    public Task<(List<Payment> Items, long TotalCount)> GetByUserIdPagedAsync(string userId, int page, int limit)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var ordered = _store.Values
+            .Where(p => p.UserId == userId)
+            .OrderByDescending(p => p.CreatedAt)
+            .ThenByDescending(p => p.Id, StringComparer.Ordinal)
+            .ToList();
+        return Task.FromResult((ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), ordered.LongCount()));
+    }
 
     public Task<bool> MarkPaidAsync(long orderCode, string? reference, string? note = null, IClientSessionHandle? session = null)
     {
@@ -919,7 +985,11 @@ public class InMemoryPaymentRepository : IPaymentRepository
     }
 
     public Task<List<Payment>> GetRecentPaymentsAsync(int limit) =>
-        Task.FromResult(_store.Values.OrderByDescending(p => p.CreatedAt).Take(limit).ToList());
+        Task.FromResult(_store.Values
+            .OrderByDescending(p => p.PaidAt ?? p.CreatedAt)
+            .ThenByDescending(p => p.Id, StringComparer.Ordinal)
+            .Take(limit)
+            .ToList());
 
     public int GetStoreStatsCallCount { get; private set; }
     public int GetAllPaymentsCallCount { get; private set; }
@@ -934,15 +1004,27 @@ public class InMemoryPaymentRepository : IPaymentRepository
     {
         GetStoreStatsCallCount++;
         var values = _store.Values.ToList();
+        var successOrders = values.Where(p => PaymentStatus.IsSuccess(p.Status)).ToList();
         return Task.FromResult(new PaymentAggregateStats
         {
             TotalOrders = values.Count,
-            TotalRevenue = values.Where(p => PaymentStatus.IsSuccess(p.Status)).Sum(p => p.Amount),
-            SuccessOrders = values.Count(p => PaymentStatus.IsSuccess(p.Status)),
+            TotalRevenue = successOrders.Sum(p => p.Amount),
+            SuccessOrders = successOrders.Count,
             PendingOrders = values.Count(p => PaymentStatus.IsPending(p.Status)),
             CancelledOrders = values.Count(p => PaymentStatus.IsCancelled(p.Status)),
-            FailedOrders = values.Count(p => PaymentStatus.IsFailed(p.Status))
+            FailedOrders = values.Count(p => PaymentStatus.IsFailed(p.Status)),
+            PayingUsersCount = successOrders.Select(p => p.UserId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).LongCount()
         });
+    }
+
+    public Task<Dictionary<string, decimal>> GetDailyRevenueAsync(DateTime startUtc, string timeZoneOffset = "+07:00")
+    {
+        var offset = TimeSpan.FromHours(7);
+        var dict = _store.Values
+            .Where(p => PaymentStatus.IsSuccess(p.Status) && (p.PaidAt ?? p.CreatedAt) >= startUtc)
+            .GroupBy(p => new DateTimeOffset(DateTime.SpecifyKind(p.PaidAt ?? p.CreatedAt, DateTimeKind.Utc)).ToOffset(offset).ToString("yyyy-MM-dd"))
+            .ToDictionary(g => g.Key, g => g.Sum(p => p.Amount), StringComparer.Ordinal);
+        return Task.FromResult(dict);
     }
 
     internal Dictionary<long, (string Status, string? Ref, DateTime? PaidAt, string? Note)> CreateSnapshot() =>
@@ -1217,7 +1299,11 @@ public class InMemoryNewsRepository : INewsRepository
         IEnumerable<NewsPost> q = _store.Values.Where(n => string.Equals(n.Status, "published", StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "all", StringComparison.OrdinalIgnoreCase))
             q = q.Where(n => string.Equals(n.Category, category, StringComparison.OrdinalIgnoreCase));
-        return Task.FromResult(q.OrderByDescending(n => n.Pinned).ThenByDescending(n => n.CreatedAt).ToList());
+        return Task.FromResult(q
+            .OrderByDescending(n => n.Pinned)
+            .ThenByDescending(n => n.CreatedAt)
+            .ThenByDescending(n => n.Id, StringComparer.Ordinal)
+            .ToList());
     }
 
     public Task<NewsPost?> GetPublishedByIdAndIncrementViewsAsync(string id)
@@ -1236,12 +1322,45 @@ public class InMemoryNewsRepository : INewsRepository
 
     public Task<List<NewsPost>> GetAllAsync(string? category = null, string? status = null, string? search = null)
     {
+        var items = FilterAdminNews(category, status, search);
+        return Task.FromResult(items);
+    }
+
+    public Task<(List<NewsPost> Items, long TotalCount)> GetPagedAsync(
+        string? category = null,
+        string? status = null,
+        string? search = null,
+        int page = 1,
+        int limit = 50)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var all = FilterAdminNews(category, status, search);
+        return Task.FromResult((all.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), all.LongCount()));
+    }
+
+    private List<NewsPost> FilterAdminNews(string? category, string? status, string? search)
+    {
         IEnumerable<NewsPost> q = _store.Values;
         if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "all", StringComparison.OrdinalIgnoreCase))
             q = q.Where(n => string.Equals(n.Category, category, StringComparison.OrdinalIgnoreCase));
         if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
             q = q.Where(n => string.Equals(n.Status, status, StringComparison.OrdinalIgnoreCase));
-        return Task.FromResult(q.OrderByDescending(n => n.Pinned).ThenByDescending(n => n.CreatedAt).ToList());
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var escaped = System.Text.RegularExpressions.Regex.Escape(search.Trim());
+            var regex = new System.Text.RegularExpressions.Regex(escaped, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            q = q.Where(n =>
+                (!string.IsNullOrEmpty(n.Title) && regex.IsMatch(n.Title)) ||
+                (!string.IsNullOrEmpty(n.Summary) && regex.IsMatch(n.Summary)) ||
+                (!string.IsNullOrEmpty(n.Author) && regex.IsMatch(n.Author)));
+        }
+
+        return q
+            .OrderByDescending(n => n.Pinned)
+            .ThenByDescending(n => n.CreatedAt)
+            .ThenByDescending(n => n.Id, StringComparer.Ordinal)
+            .ToList();
     }
 
     public Task<NewsPost> CreateAsync(NewsPost newsPost)
@@ -1253,8 +1372,20 @@ public class InMemoryNewsRepository : INewsRepository
 
     public Task<bool> UpdateAsync(NewsPost newsPost)
     {
-        if (string.IsNullOrEmpty(newsPost.Id) || !_store.ContainsKey(newsPost.Id)) return Task.FromResult(false);
-        _store[newsPost.Id] = newsPost;
+        if (string.IsNullOrEmpty(newsPost.Id) || !_store.TryGetValue(newsPost.Id, out var existing))
+            return Task.FromResult(false);
+
+        // Atomic content-only update: preserve existing ViewsCount and CreatedAt
+        existing.Title = newsPost.Title;
+        existing.Category = newsPost.Category;
+        existing.Author = newsPost.Author;
+        existing.AuthorRole = newsPost.AuthorRole;
+        existing.Summary = newsPost.Summary;
+        existing.BodyText = newsPost.BodyText;
+        existing.ImageUrl = newsPost.ImageUrl;
+        existing.Status = newsPost.Status;
+        existing.Pinned = newsPost.Pinned;
+        existing.UpdatedAt = DateTime.UtcNow;
         return Task.FromResult(true);
     }
 
@@ -1273,4 +1404,36 @@ public class InMemoryNewsRepository : INewsRepository
     }
 
     public Task<bool> DeleteAsync(string id) => Task.FromResult(_store.TryRemove(id, out _));
+}
+
+public class InMemoryPaymentReconciliationRepository : IPaymentReconciliationRepository
+{
+    private readonly List<PaymentReconciliation> _records = new();
+
+    public Task<PaymentReconciliation> CreateAsync(PaymentReconciliation record)
+    {
+        record.Id ??= ObjectId.GenerateNewId().ToString();
+        lock (_records) { _records.Add(record); }
+        return Task.FromResult(record);
+    }
+
+    public Task<List<PaymentReconciliation>> GetPendingReviewsAsync(int limit = 50)
+    {
+        lock (_records)
+        {
+            return Task.FromResult(_records.Where(r => r.NeedsManualReview).OrderByDescending(r => r.CreatedAt).Take(limit).ToList());
+        }
+    }
+}
+
+public class InMemoryDatabaseHealthChecker : IDatabaseHealthChecker
+{
+    public bool IsHealthy { get; set; } = true;
+
+    public Task<bool> PingAsync(CancellationToken cancellationToken = default)
+    {
+        if (!IsHealthy)
+            throw new TimeoutException("Simulated MongoDB ping timeout.");
+        return Task.FromResult(true);
+    }
 }

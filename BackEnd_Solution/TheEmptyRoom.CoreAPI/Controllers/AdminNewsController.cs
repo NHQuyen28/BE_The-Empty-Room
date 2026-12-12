@@ -16,11 +16,16 @@ public class AdminNewsController : ControllerBase
 {
     private readonly INewsRepository _newsRepository;
     private readonly IMemoryCache? _cache;
+    private readonly IAdminAuditLogRepository? _auditLogRepository;
 
-    public AdminNewsController(INewsRepository newsRepository, IMemoryCache? cache = null)
+    public AdminNewsController(
+        INewsRepository newsRepository,
+        IMemoryCache? cache = null,
+        IAdminAuditLogRepository? auditLogRepository = null)
     {
         _newsRepository = newsRepository;
         _cache = cache;
+        _auditLogRepository = auditLogRepository;
     }
 
     [HttpGet]
@@ -28,9 +33,23 @@ public class AdminNewsController : ControllerBase
     public async Task<IActionResult> GetAllNews(
         [FromQuery] string? category = null,
         [FromQuery] string? status = null,
-        [FromQuery] string? search = null)
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int limit = 50)
     {
-        var newsPosts = await _newsRepository.GetAllAsync(category, status, search);
+        var safePage = page < 1 ? 1 : page;
+        var safeLimit = limit < 1 ? 50 : Math.Min(limit, 100);
+
+        var (newsPosts, totalCount) = await _newsRepository.GetPagedAsync(category, status, search, safePage, safeLimit);
+
+        if (Response?.Headers != null)
+        {
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+            Response.Headers["X-Page"] = safePage.ToString();
+            Response.Headers["X-Limit"] = safeLimit.ToString();
+            Response.Headers["X-Total-Pages"] = ((int)Math.Ceiling(totalCount / (double)safeLimit)).ToString();
+        }
+
         var response = newsPosts.Select(MapToNewsResponse).ToList();
         return Ok(ApiResponse<List<NewsPostResponse>>.Ok(response, "News posts retrieved successfully."));
     }
@@ -71,14 +90,27 @@ public class AdminNewsController : ControllerBase
 
         var created = await _newsRepository.CreateAsync(post);
         InvalidatePublicNewsCache(created.Category);
+        await WriteAuditLogAsync(AdminAuditActions.CreateNews, created.Id ?? string.Empty, $"title={created.Title}; status={created.Status}");
         return StatusCode(StatusCodes.Status201Created, ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(created), "Bài viết đã được tạo thành công."));
     }
 
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(ApiResponse<NewsPostResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateNews(string id, [FromBody] UpdateNewsPostRequest request)
     {
+        if (!string.IsNullOrWhiteSpace(request.Status))
+        {
+            var normalizedStatus = request.Status.Trim().ToLowerInvariant();
+            if (normalizedStatus != "published" && normalizedStatus != "draft")
+            {
+                return BadRequest(ApiResponse<object>.Fail(
+                    "Trạng thái bài viết không hợp lệ. Chỉ chấp nhận 'published' hoặc 'draft'.",
+                    errorCode: AuthErrorCodes.NewsInvalidStatus));
+            }
+        }
+
         var post = await _newsRepository.GetByIdAsync(id);
         if (post == null)
         {
@@ -87,19 +119,20 @@ public class AdminNewsController : ControllerBase
 
         var previousCategory = post.Category;
         if (!string.IsNullOrWhiteSpace(request.Title)) post.Title = request.Title;
-        if (!string.IsNullOrWhiteSpace(request.Category)) post.Category = request.Category.ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(request.Category)) post.Category = request.Category.Trim().ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(request.Author)) post.Author = request.Author;
         if (!string.IsNullOrWhiteSpace(request.AuthorRole)) post.AuthorRole = request.AuthorRole;
         if (!string.IsNullOrWhiteSpace(request.Summary)) post.Summary = request.Summary;
         if (!string.IsNullOrWhiteSpace(request.BodyText)) post.BodyText = request.BodyText;
         if (request.ImageUrl != null) post.ImageUrl = request.ImageUrl;
-        if (!string.IsNullOrWhiteSpace(request.Status)) post.Status = request.Status.ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(request.Status)) post.Status = request.Status.Trim().ToLowerInvariant();
         if (request.Pinned.HasValue) post.Pinned = request.Pinned.Value;
 
         post.UpdatedAt = DateTime.UtcNow;
 
         await _newsRepository.UpdateAsync(post);
         InvalidatePublicNewsCache(previousCategory, post.Category);
+        await WriteAuditLogAsync(AdminAuditActions.UpdateNews, id, $"title={post.Title}; status={post.Status}; category={post.Category}");
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), "Bài viết đã được cập nhật thành công."));
     }
 
@@ -118,6 +151,7 @@ public class AdminNewsController : ControllerBase
         await _newsRepository.UpdatePinStatusAsync(id, targetPinned);
         post.Pinned = targetPinned;
         InvalidatePublicNewsCache(post.Category);
+        await WriteAuditLogAsync(AdminAuditActions.UpdateNews, id, $"pinned={targetPinned}");
 
         var message = targetPinned ? "Đã ghim bài viết lên đầu trang chủ." : "Đã bỏ ghim bài viết.";
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), message));
@@ -136,17 +170,20 @@ public class AdminNewsController : ControllerBase
         }
 
         var targetStatus = !string.IsNullOrWhiteSpace(request?.Status)
-            ? request.Status.ToLowerInvariant()
+            ? request.Status.Trim().ToLowerInvariant()
             : (post.Status == "published" ? "draft" : "published");
 
         if (targetStatus != "published" && targetStatus != "draft")
         {
-            return BadRequest(ApiResponse<object>.Fail("Trạng thái bài viết không hợp lệ. Chỉ chấp nhận 'published' hoặc 'draft'."));
+            return BadRequest(ApiResponse<object>.Fail(
+                "Trạng thái bài viết không hợp lệ. Chỉ chấp nhận 'published' hoặc 'draft'.",
+                errorCode: AuthErrorCodes.NewsInvalidStatus));
         }
 
         await _newsRepository.UpdateStatusAsync(id, targetStatus);
         post.Status = targetStatus;
         InvalidatePublicNewsCache(post.Category);
+        await WriteAuditLogAsync(AdminAuditActions.UpdateNews, id, $"status={targetStatus}");
 
         return Ok(ApiResponse<NewsPostResponse>.Ok(MapToNewsResponse(post), $"Trạng thái bài viết đã chuyển sang '{targetStatus}'."));
     }
@@ -164,7 +201,23 @@ public class AdminNewsController : ControllerBase
 
         await _newsRepository.DeleteAsync(id);
         InvalidatePublicNewsCache(post.Category);
+        await WriteAuditLogAsync(AdminAuditActions.DeleteNews, id, $"title={post.Title}; category={post.Category}");
         return Ok(ApiResponse<object>.Ok(null, $"Đã xóa bài viết '{post.Title}'."));
+    }
+
+    private async Task WriteAuditLogAsync(string action, string targetId, string details)
+    {
+        if (_auditLogRepository == null) return;
+
+        await _auditLogRepository.CreateAsync(new AdminAuditLog
+        {
+            AdminId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system",
+            AdminUsername = User?.FindFirstValue(ClaimTypes.Name) ?? "admin",
+            Action = action,
+            TargetUserId = targetId,
+            Details = details,
+            CreatedAt = DateTime.UtcNow
+        });
     }
 
     private void InvalidatePublicNewsCache(params string?[] categories)
@@ -175,9 +228,7 @@ public class AdminNewsController : ControllerBase
         {
             "ter_public_news_all",
             "ter_public_news_patch",
-            "ter_public_news_devlog",
-            "ter_public_news_incident",
-            "ter_public_news_community"
+            "ter_public_news_devlog"
         };
 
         foreach (var category in categories)

@@ -181,7 +181,7 @@ public class PangeaAiService : IPangeaAiService
         payload["generationConfig"] = new
         {
             temperature = Math.Clamp(temperature, 0.0, 2.0),
-            maxOutputTokens = Math.Clamp(maxOutputTokens, 32, 2048)
+            maxOutputTokens = Math.Clamp(maxOutputTokens, 32, 512)
         };
 
         return JsonSerializer.Serialize(payload);

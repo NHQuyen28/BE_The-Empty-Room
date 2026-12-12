@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using TheEmptyRoom.Infrastructure.Data;
@@ -9,6 +10,11 @@ namespace TheEmptyRoom.Infrastructure.Repositories;
 public class NewsRepository : INewsRepository
 {
     private readonly MongoDbContext _context;
+
+    private static readonly SortDefinition<NewsPost> DefaultNewsSort = Builders<NewsPost>.Sort
+        .Descending(n => n.Pinned)
+        .Descending(n => n.CreatedAt)
+        .Descending(n => n.Id);
 
     public NewsRepository(MongoDbContext context)
     {
@@ -25,13 +31,9 @@ public class NewsRepository : INewsRepository
             filter &= filterBuilder.Eq(n => n.Category, category.Trim().ToLowerInvariant());
         }
 
-        var sort = Builders<NewsPost>.Sort
-            .Descending(n => n.Pinned)
-            .Descending(n => n.CreatedAt);
-
         return await _context.NewsPosts
             .Find(filter)
-            .Sort(sort)
+            .Sort(DefaultNewsSort)
             .ToListAsync();
     }
 
@@ -71,7 +73,7 @@ public class NewsRepository : INewsRepository
             .FirstOrDefaultAsync();
     }
 
-    public async Task<List<NewsPost>> GetAllAsync(string? category = null, string? status = null, string? search = null)
+    private static FilterDefinition<NewsPost> BuildAdminFilter(string? category, string? status, string? search)
     {
         var filterBuilder = Builders<NewsPost>.Filter;
         var filters = new List<FilterDefinition<NewsPost>>();
@@ -88,25 +90,49 @@ public class NewsRepository : INewsRepository
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var cleanSearch = search.Trim();
+            var escapedSearch = Regex.Escape(search.Trim());
+            var regex = new BsonRegularExpression(escapedSearch, "i");
             var searchFilter = filterBuilder.Or(
-                filterBuilder.Regex(n => n.Title, new BsonRegularExpression(cleanSearch, "i")),
-                filterBuilder.Regex(n => n.Summary, new BsonRegularExpression(cleanSearch, "i")),
-                filterBuilder.Regex(n => n.Author, new BsonRegularExpression(cleanSearch, "i"))
+                filterBuilder.Regex(n => n.Title, regex),
+                filterBuilder.Regex(n => n.Summary, regex),
+                filterBuilder.Regex(n => n.Author, regex)
             );
             filters.Add(searchFilter);
         }
 
-        var combinedFilter = filters.Count > 0 ? filterBuilder.And(filters) : filterBuilder.Empty;
+        return filters.Count > 0 ? filterBuilder.And(filters) : filterBuilder.Empty;
+    }
 
-        var sort = Builders<NewsPost>.Sort
-            .Descending(n => n.Pinned)
-            .Descending(n => n.CreatedAt);
+    public async Task<List<NewsPost>> GetAllAsync(string? category = null, string? status = null, string? search = null)
+    {
+        var combinedFilter = BuildAdminFilter(category, status, search);
 
         return await _context.NewsPosts
             .Find(combinedFilter)
-            .Sort(sort)
+            .Sort(DefaultNewsSort)
             .ToListAsync();
+    }
+
+    public async Task<(List<NewsPost> Items, long TotalCount)> GetPagedAsync(
+        string? category = null,
+        string? status = null,
+        string? search = null,
+        int page = 1,
+        int limit = 50)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var combinedFilter = BuildAdminFilter(category, status, search);
+
+        var totalCount = await _context.NewsPosts.CountDocumentsAsync(combinedFilter);
+        var items = await _context.NewsPosts
+            .Find(combinedFilter)
+            .Sort(DefaultNewsSort)
+            .Skip((safePage - 1) * safeLimit)
+            .Limit(safeLimit)
+            .ToListAsync();
+
+        return (items, totalCount);
     }
 
     public async Task<NewsPost> CreateAsync(NewsPost newsPost)
@@ -117,21 +143,38 @@ public class NewsRepository : INewsRepository
         return newsPost;
     }
 
+    /// <summary>
+    /// Atomically updates only editorial content fields via UpdateOneAsync.
+    /// Never overwrites ViewsCount or CreatedAt (prevents Lost-Update during concurrent readers).
+    /// </summary>
     public async Task<bool> UpdateAsync(NewsPost newsPost)
     {
-        if (string.IsNullOrWhiteSpace(newsPost.Id))
+        if (string.IsNullOrWhiteSpace(newsPost.Id) || !ObjectId.TryParse(newsPost.Id, out _))
         {
             return false;
         }
 
-        newsPost.UpdatedAt = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
+        newsPost.UpdatedAt = now;
 
-        var result = await _context.NewsPosts.ReplaceOneAsync(
+        var update = Builders<NewsPost>.Update
+            .Set(n => n.Title, newsPost.Title)
+            .Set(n => n.Category, newsPost.Category)
+            .Set(n => n.Author, newsPost.Author)
+            .Set(n => n.AuthorRole, newsPost.AuthorRole)
+            .Set(n => n.Summary, newsPost.Summary)
+            .Set(n => n.BodyText, newsPost.BodyText)
+            .Set(n => n.ImageUrl, newsPost.ImageUrl)
+            .Set(n => n.Status, newsPost.Status)
+            .Set(n => n.Pinned, newsPost.Pinned)
+            .Set(n => n.UpdatedAt, now);
+
+        var result = await _context.NewsPosts.UpdateOneAsync(
             n => n.Id == newsPost.Id,
-            newsPost
+            update
         );
 
-        return result.ModifiedCount > 0;
+        return result.MatchedCount > 0;
     }
 
     public async Task<bool> UpdatePinStatusAsync(string id, bool pinned)

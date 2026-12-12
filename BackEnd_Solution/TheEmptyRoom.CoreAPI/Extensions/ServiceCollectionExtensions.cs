@@ -7,7 +7,7 @@ using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Repositories;
 using TheEmptyRoom.Infrastructure.Services;
-using TheEmptyRoom.Infrastructure.Ultilities;
+using TheEmptyRoom.Infrastructure.Utilities;
 
 namespace TheEmptyRoom.CoreAPI.Extensions;
 
@@ -21,7 +21,10 @@ public static class ServiceCollectionExtensions
         services.Configure<MongoDbSettings>(
             configuration.GetSection(MongoDbSettings.SectionName));
         services.AddSingleton<MongoDbContext>();
+        services.AddSingleton<IDatabaseHealthChecker, MongoDatabaseHealthChecker>();
         services.AddSingleton<IMongoTransactionRunner, MongoTransactionRunner>();
+        services.Configure<PaymentSettings>(
+            configuration.GetSection(PaymentSettings.SectionName));
         services.AddHostedService<PaymentExpiryBackgroundService>();
 
         services.Configure<PayOSSettings>(
@@ -61,6 +64,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
         services.AddScoped<ISsoCodeRepository, SsoCodeRepository>();
         services.AddScoped<IAdminAuditLogRepository, AdminAuditLogRepository>();
+        services.AddScoped<IPaymentReconciliationRepository, PaymentReconciliationRepository>();
         services.AddScoped<IOtpService, OtpService>();
         services.AddScoped<ISessionService, SessionService>();
         services.AddScoped<ISsoService, SsoService>();

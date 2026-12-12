@@ -1,10 +1,13 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using PayOS.Exceptions;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
+using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 
@@ -17,15 +20,18 @@ public class PaymentsController : ControllerBase
     private readonly IPayOSPaymentService _paymentService;
     private readonly IPaymentRepository _paymentRepository;
     private readonly ILogger<PaymentsController> _logger;
+    private readonly PaymentSettings _paymentSettings;
 
     public PaymentsController(
         IPayOSPaymentService paymentService,
         IPaymentRepository paymentRepository,
-        ILogger<PaymentsController> logger)
+        ILogger<PaymentsController> logger,
+        IOptions<PaymentSettings>? paymentSettings = null)
     {
         _paymentService = paymentService;
         _paymentRepository = paymentRepository;
         _logger = logger;
+        _paymentSettings = paymentSettings?.Value ?? new PaymentSettings();
     }
 
     [HttpGet("return")]
@@ -52,17 +58,16 @@ public class PaymentsController : ControllerBase
         return PaymentCallbackPage("return");
     }
 
+    /// <summary>
+    /// Unauthenticated browser redirect after user cancels on PayOS UI.
+    /// NEVER mutates payment status in DB (status transitions occur only via HMAC-verified PayOS webhook,
+    /// PayOS API polling, background expiry worker, or authenticated Admin cancel).
+    /// </summary>
     [HttpGet("cancel")]
     [AllowAnonymous]
     [EnableCors("PayOSCallbacks")]
-    public async Task<IActionResult> PaymentCancel([FromQuery] long? orderCode)
+    public IActionResult PaymentCancel([FromQuery] long? orderCode = null)
     {
-        if (orderCode.HasValue)
-        {
-            await _paymentRepository.MarkFailedAsync(
-                orderCode.Value,
-                "Người dùng hủy giao dịch trên cổng thanh toán PayOS");
-        }
         return PaymentCallbackPage("cancel");
     }
 
@@ -77,22 +82,61 @@ public class PaymentsController : ControllerBase
     [HttpPost("cancel")]
     [AllowAnonymous]
     [EnableCors("PayOSCallbacks")]
-    public async Task<IActionResult> PaymentCancelPost([FromQuery] long? orderCode)
+    public IActionResult PaymentCancelPost([FromQuery] long? orderCode = null)
     {
-        if (orderCode.HasValue)
-        {
-            await _paymentRepository.MarkFailedAsync(
-                orderCode.Value,
-                "Người dùng hủy giao dịch trên cổng thanh toán PayOS");
-        }
         return PaymentCallbackPage("cancel");
     }
 
     private ContentResult PaymentCallbackPage(string callback)
     {
-        var message = $"{{\"unityPayment\":\"{callback}\"}}";
-        var html = $"<!doctype html><html><body><script>window.parent.postMessage({message}, '*');</script></body></html>";
+        var targetOrigin = !string.IsNullOrWhiteSpace(_paymentSettings.FrontendOrigin)
+            ? _paymentSettings.FrontendOrigin.Trim()
+            : "*";
+        var messageJson = JsonSerializer.Serialize(new { unityPayment = callback });
+        var originJson = JsonSerializer.Serialize(targetOrigin);
+        var html = $"<!doctype html><html><body><script>window.parent.postMessage({messageJson}, {originJson});</script></body></html>";
         return Content(html, "text/html");
+    }
+
+    [HttpGet("me")]
+    [Authorize]
+    [ProducesResponseType(typeof(ApiResponse<PagedResponse<PaymentResponse>>), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetMyPayments(
+        [FromQuery] int page = 1,
+        [FromQuery] int limit = 10)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId))
+            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
+
+        var safePage = page < 1 ? 1 : page;
+        var safeLimit = limit < 1 ? 10 : Math.Min(limit, 100);
+
+        var (items, totalCount) = await _paymentRepository.GetByUserIdPagedAsync(userId, safePage, safeLimit);
+        var responses = items.Select(p => new PaymentResponse
+        {
+            Id = p.Id ?? string.Empty,
+            UserId = p.UserId,
+            Username = p.Username,
+            UserEmail = p.UserEmail,
+            ItemKey = p.ItemKey,
+            ItemName = p.ItemName,
+            OrderCode = p.OrderCode,
+            Amount = p.Amount,
+            PaymentGateway = p.PaymentGateway,
+            Description = p.Description,
+            CheckoutUrl = p.CheckoutUrl,
+            QrCode = p.QrCode,
+            Status = p.Status,
+            TransactionRef = p.TransactionRef,
+            CreatedAt = p.CreatedAt,
+            ExpiryTime = p.ExpiryTime ?? p.GetEffectiveExpiryTime(),
+            PaidAt = p.PaidAt,
+            Note = p.Note
+        }).ToList();
+
+        var paged = PagedResponse<PaymentResponse>.Create(responses, safePage, safeLimit, totalCount);
+        return Ok(ApiResponse<PagedResponse<PaymentResponse>>.Ok(paged, "Payment history retrieved."));
     }
 
     [HttpGet("{orderCode:long}/status")]
@@ -106,7 +150,7 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            var isAdmin = User.IsInRole("admin");
+            var isAdmin = User.IsInRole("admin") || User.IsInRole("ADMIN");
             var payment = await _paymentService.GetStatusAsync(userId, orderCode, isAdmin);
             if (payment is null)
                 return NotFound(ApiResponse<object>.Fail("Payment not found."));
@@ -128,7 +172,7 @@ public class PaymentsController : ControllerBase
         {
             _logger.LogError(ex, "Unexpected error in GetStatus for order {OrderCode}.", orderCode);
             return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<object>.Fail("An unexpected error occurred while retrieving payment status."));
+                ApiResponse<object>.Fail("An unexpected error occurred while retrieving payment status.", errorCode: AuthErrorCodes.InternalServerError, traceId: HttpContext.TraceIdentifier));
         }
     }
 
@@ -156,7 +200,7 @@ public class PaymentsController : ControllerBase
             var createdAt = DateTime.UtcNow;
             var expiryTime = payment.ExpiredAt.HasValue
                 ? DateTimeOffset.FromUnixTimeSeconds(payment.ExpiredAt.Value).UtcDateTime
-                : createdAt.Add(Payment.PendingDuration);
+                : createdAt.Add(_paymentSettings.GetPendingDuration());
 
             return Ok(ApiResponse<PaymentResponse>.Ok(new PaymentResponse
             {
@@ -173,6 +217,26 @@ public class PaymentsController : ControllerBase
                 ExpiryTime = expiryTime
             }, "PayOS checkout created."));
         }
+        catch (PendingPaymentExistsException ex)
+        {
+            return Conflict(new ApiResponse<object>
+            {
+                Success = false,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                ErrorCode = AuthErrorCodes.PaymentPendingExists,
+                Data = new
+                {
+                    orderCode = ex.ExistingOrderCode,
+                    checkoutUrl = ex.CheckoutUrl,
+                    expiryTime = ex.ExpiryTime
+                }
+            });
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message, errorCode: AuthErrorCodes.SkinInvalidPrice));
+        }
         catch (KeyNotFoundException ex)
         {
             return NotFound(ApiResponse<object>.Fail(ex.Message));
@@ -183,14 +247,15 @@ public class PaymentsController : ControllerBase
         }
         catch (ApiException ex)
         {
+            _logger.LogError(ex, "PayOS checkout API error for user {UserId}, item {ItemKey}.", userId, request.ItemKey);
             return StatusCode(StatusCodes.Status502BadGateway,
-                ApiResponse<object>.Fail($"PayOS checkout failed: {ex.Message}"));
+                ApiResponse<object>.Fail("Không thể khởi tạo liên kết thanh toán PayOS. Vui lòng thử lại sau.", traceId: HttpContext.TraceIdentifier));
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unexpected error in CreateCheckout.");
             return StatusCode(StatusCodes.Status500InternalServerError,
-                ApiResponse<object>.Fail("An unexpected error occurred while creating checkout."));
+                ApiResponse<object>.Fail("An unexpected error occurred while creating checkout.", errorCode: AuthErrorCodes.InternalServerError, traceId: HttpContext.TraceIdentifier));
         }
     }
 }

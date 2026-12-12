@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Caching.Memory;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 
@@ -5,50 +6,47 @@ namespace TheEmptyRoom.Infrastructure.Services;
 
 public class AdminDashboardService : IAdminDashboardService
 {
+    private const string VietnamTimeZoneOffset = "+07:00";
+    private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
+
     private readonly IPaymentRepository _paymentRepository;
     private readonly IUserRepository _userRepository;
+    private readonly IMemoryCache? _cache;
 
     public AdminDashboardService(
         IPaymentRepository paymentRepository,
-        IUserRepository userRepository)
+        IUserRepository userRepository,
+        IMemoryCache? cache = null)
     {
         _paymentRepository = paymentRepository;
         _userRepository = userRepository;
+        _cache = cache;
     }
 
     public async Task<DashboardKpisModel> GetKpisAsync()
     {
-        var allPayments = await _paymentRepository.GetAllPaymentsAsync();
-        var totalUsers = await _userRepository.GetTotalUsersCountAsync();
-        var payingUsers = await _userRepository.GetPayingUsersCountAsync();
-
-        decimal totalRevenue = 0;
-        long totalOrders = allPayments.Count;
-        long successOrders = 0;
-        long pendingOrders = 0;
-        long cancelOrders = 0;
-        long failedOrders = 0;
-
-        foreach (var payment in allPayments)
+        if (_cache != null)
         {
-            if (PaymentStatus.IsSuccess(payment.Status))
+            return await _cache.GetOrCreateAsync(StoreCacheKeys.AdminDashboardKpis, async entry =>
             {
-                totalRevenue += payment.Amount;
-                successOrders++;
-            }
-            else if (PaymentStatus.IsPending(payment.Status))
-            {
-                pendingOrders++;
-            }
-            else if (PaymentStatus.IsCancelled(payment.Status))
-            {
-                cancelOrders++;
-            }
-            else if (PaymentStatus.IsFailed(payment.Status))
-            {
-                failedOrders++;
-            }
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(45);
+                return await ComputeKpisFromDbAsync();
+            }) ?? new DashboardKpisModel();
         }
+
+        return await ComputeKpisFromDbAsync();
+    }
+
+    private async Task<DashboardKpisModel> ComputeKpisFromDbAsync()
+    {
+        // Single MongoDB Aggregation Pipeline computes Revenue, PayingUsersCount ($addToSet on success orders),
+        // and OrderStats from the exact same source of truth (zero Metric Drift, zero full-collection RAM scan).
+        var paymentStats = await _paymentRepository.GetStoreStatsAsync();
+        // Excludes unverified PENDING accounts and Admin accounts from player KPI denominator.
+        var totalUsers = await _userRepository.GetActiveNonAdminUsersCountAsync();
+
+        var totalRevenue = paymentStats.TotalRevenue;
+        var payingUsers = paymentStats.PayingUsersCount;
 
         var arppu = payingUsers > 0 ? Math.Round(totalRevenue / payingUsers, 2) : 0;
         var payingRate = totalUsers > 0 ? Math.Round((double)payingUsers / totalUsers * 100, 2) : 0;
@@ -62,61 +60,51 @@ public class AdminDashboardService : IAdminDashboardService
             PayingRate = payingRate,
             OrderStats = new OrderStatusCountModel
             {
-                Total = totalOrders,
-                Success = successOrders,
-                Pending = pendingOrders,
-                Cancel = cancelOrders,
-                Failed = failedOrders
+                Total = paymentStats.TotalOrders,
+                Success = paymentStats.SuccessOrders,
+                Pending = paymentStats.PendingOrders,
+                Cancel = paymentStats.CancelledOrders,
+                Failed = paymentStats.FailedOrders
             }
         };
     }
 
     public async Task<DashboardChartsModel> GetChartsAsync(int days = 7)
     {
-        var allPayments = await _paymentRepository.GetAllPaymentsAsync();
-        var allUsers = await _userRepository.GetAllAsync();
+        var clampedDays = days <= 0 ? 30 : Math.Clamp(days, 1, 365);
+        var cacheKey = $"{StoreCacheKeys.AdminDashboardChartsPrefix}{clampedDays}";
 
-        var today = DateTime.UtcNow.Date;
-        DateTime startDate;
-
-        if (days > 0)
+        if (_cache != null)
         {
-            var clampedDays = Math.Min(days, 365);
-            startDate = today.AddDays(-(clampedDays - 1));
-        }
-        else
-        {
-            var dates = allPayments.Select(p => (p.PaidAt ?? p.CreatedAt).Date)
-                .Concat(allUsers.Select(u => u.CreatedAt.Date))
-                .Where(d => d <= today)
-                .ToList();
-
-            startDate = dates.Count > 0 ? dates.Min() : today.AddDays(-6);
-            if ((today - startDate).TotalDays > 364)
+            return await _cache.GetOrCreateAsync(cacheKey, async entry =>
             {
-                startDate = today.AddDays(-364);
-            }
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(60);
+                return await ComputeChartsFromDbAsync(clampedDays);
+            }) ?? new DashboardChartsModel();
         }
 
-        var dailyPoints = new List<DailyChartPointModel>();
+        return await ComputeChartsFromDbAsync(clampedDays);
+    }
 
-        for (var date = startDate; date <= today; date = date.AddDays(1))
+    private async Task<DashboardChartsModel> ComputeChartsFromDbAsync(int clampedDays)
+    {
+        // Bucket strictly by Vietnam local date (UTC+7) so orders between 00:00–06:59 VN time belong to the right day.
+        var todayVnDate = DateTimeOffset.UtcNow.ToOffset(VietnamOffset).Date;
+        var startVnDate = todayVnDate.AddDays(-(clampedDays - 1));
+        var startUtc = new DateTimeOffset(startVnDate, VietnamOffset).UtcDateTime;
+
+        var dailyRevenue = await _paymentRepository.GetDailyRevenueAsync(startUtc, VietnamTimeZoneOffset);
+        var dailyUsers = await _userRepository.GetDailyNewUsersAsync(startUtc, VietnamTimeZoneOffset);
+
+        var dailyPoints = new List<DailyChartPointModel>(clampedDays);
+        for (var date = startVnDate; date <= todayVnDate; date = date.AddDays(1))
         {
-            var nextDate = date.AddDays(1);
             var dateStr = date.ToString("yyyy-MM-dd");
-
-            var dayRevenue = allPayments
-                .Where(p => PaymentStatus.IsSuccess(p.Status) && (p.PaidAt ?? p.CreatedAt) >= date && (p.PaidAt ?? p.CreatedAt) < nextDate)
-                .Sum(p => p.Amount);
-
-            var dayNewUsers = allUsers
-                .Count(u => u.CreatedAt >= date && u.CreatedAt < nextDate);
-
             dailyPoints.Add(new DailyChartPointModel
             {
                 Date = dateStr,
-                Revenue = dayRevenue,
-                NewUsers = dayNewUsers
+                Revenue = dailyRevenue.GetValueOrDefault(dateStr, 0m),
+                NewUsers = (int)dailyUsers.GetValueOrDefault(dateStr, 0L)
             });
         }
 
@@ -128,10 +116,11 @@ public class AdminDashboardService : IAdminDashboardService
 
     public async Task<List<RecentActivityModel>> GetActivitiesAsync(int limit = 10)
     {
-        var recentPayments = await _paymentRepository.GetRecentPaymentsAsync(limit);
-        var recentUsers = await _userRepository.GetRecentUsersAsync(limit);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        var recentPayments = await _paymentRepository.GetRecentPaymentsAsync(safeLimit);
+        var recentUsers = await _userRepository.GetRecentUsersAsync(safeLimit);
 
-        var activities = new List<RecentActivityModel>();
+        var activities = new List<RecentActivityModel>(recentPayments.Count + recentUsers.Count);
 
         foreach (var payment in recentPayments)
         {
@@ -232,7 +221,8 @@ public class AdminDashboardService : IAdminDashboardService
 
         return activities
             .OrderByDescending(a => a.Timestamp)
-            .Take(limit)
+            .ThenByDescending(a => a.Id, StringComparer.Ordinal)
+            .Take(safeLimit)
             .ToList();
     }
 }

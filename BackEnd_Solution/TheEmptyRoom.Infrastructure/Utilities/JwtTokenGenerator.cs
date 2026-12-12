@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using TheEmptyRoom.Infrastructure.Models;
 
-namespace TheEmptyRoom.Infrastructure.Ultilities;
+namespace TheEmptyRoom.Infrastructure.Utilities;
 
 public class JwtTokenGenerator
 {

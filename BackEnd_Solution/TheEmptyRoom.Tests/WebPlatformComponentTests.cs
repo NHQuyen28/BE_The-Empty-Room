@@ -18,7 +18,7 @@ using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 using TheEmptyRoom.Infrastructure.Services;
-using TheEmptyRoom.Infrastructure.Ultilities;
+using TheEmptyRoom.Infrastructure.Utilities;
 using Xunit;
 
 namespace TheEmptyRoom.Tests;
@@ -74,15 +74,21 @@ public class WebPlatformComponentTests
 
     private static IFormFile CreateFormFile(string fileName, long length)
     {
+        var ext = Path.GetExtension(fileName)?.ToLowerInvariant();
+        var headerBytes = ext switch
+        {
+            ".png" => new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D },
+            ".jpg" or ".jpeg" => new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10 },
+            ".webp" => new byte[] { 0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50 },
+            _ => Encoding.UTF8.GetBytes("not-a-valid-image")
+        };
+
         var mock = new Mock<IFormFile>();
         mock.Setup(f => f.FileName).Returns(fileName);
         mock.Setup(f => f.Length).Returns(length);
+        mock.Setup(f => f.OpenReadStream()).Returns(() => new MemoryStream(headerBytes));
         mock.Setup(f => f.CopyToAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
-            .Returns<Stream, CancellationToken>((s, ct) =>
-            {
-                var bytes = Encoding.UTF8.GetBytes("fake-image-bytes");
-                return s.WriteAsync(bytes, 0, bytes.Length, ct);
-            });
+            .Returns<Stream, CancellationToken>((s, ct) => s.WriteAsync(headerBytes, 0, headerBytes.Length, ct));
         return mock.Object;
     }
 
@@ -489,15 +495,17 @@ public class WebPlatformComponentTests
     {
         var payRepo = new Mock<IPaymentRepository>();
         var userRepo = new Mock<IUserRepository>();
-        payRepo.Setup(r => r.GetAllPaymentsAsync()).ReturnsAsync(new List<Payment>
+        payRepo.Setup(r => r.GetStoreStatsAsync()).ReturnsAsync(new PaymentAggregateStats
         {
-            new() { Amount = 100000, Status = "success" },
-            new() { Amount = 150000, Status = "Paid" },
-            new() { Amount = 90000, Status = "pending" },
-            new() { Amount = 80000, Status = "cancel" }
+            TotalRevenue = 250000,
+            TotalOrders = 4,
+            SuccessOrders = 2,
+            PendingOrders = 1,
+            CancelledOrders = 1,
+            FailedOrders = 0,
+            PayingUsersCount = 5
         });
-        userRepo.Setup(r => r.GetTotalUsersCountAsync()).ReturnsAsync(50);
-        userRepo.Setup(r => r.GetPayingUsersCountAsync()).ReturnsAsync(5);
+        userRepo.Setup(r => r.GetActiveNonAdminUsersCountAsync()).ReturnsAsync(50);
 
         var service = new AdminDashboardService(payRepo.Object, userRepo.Object);
         var kpis = await service.GetKpisAsync();
@@ -519,10 +527,12 @@ public class WebPlatformComponentTests
     {
         var payRepo = new Mock<IPaymentRepository>();
         var userRepo = new Mock<IUserRepository>();
-        payRepo.Setup(r => r.GetAllPaymentsAsync()).ReturnsAsync(new List<Payment>());
-        userRepo.Setup(r => r.GetTotalUsersCountAsync()).ReturnsAsync(0);
-        userRepo.Setup(r => r.GetPayingUsersCountAsync()).ReturnsAsync(0);
-        userRepo.Setup(r => r.GetAllAsync()).ReturnsAsync(new List<User>());
+        payRepo.Setup(r => r.GetStoreStatsAsync()).ReturnsAsync(new PaymentAggregateStats());
+        payRepo.Setup(r => r.GetDailyRevenueAsync(It.IsAny<DateTime>(), It.IsAny<string>()))
+            .ReturnsAsync(new Dictionary<string, decimal>());
+        userRepo.Setup(r => r.GetActiveNonAdminUsersCountAsync()).ReturnsAsync(0);
+        userRepo.Setup(r => r.GetDailyNewUsersAsync(It.IsAny<DateTime>(), It.IsAny<string>()))
+            .ReturnsAsync(new Dictionary<string, long>());
 
         var service = new AdminDashboardService(payRepo.Object, userRepo.Object);
         var kpis = await service.GetKpisAsync();

@@ -9,7 +9,9 @@ public interface IPaymentRepository
     Task<Payment?> GetByIdAsync(string id);
     Task<Payment?> GetByOrderCodeAsync(long orderCode, IClientSessionHandle? session = null);
     Task<Payment?> GetByOrderCodeForUserAsync(long orderCode, string userId);
+    Task<Payment?> GetActivePendingByUserAndItemAsync(string userId, string itemKey, DateTime utcNow, IClientSessionHandle? session = null);
     Task<List<Payment>> GetByUserIdAsync(string userId);
+    Task<(List<Payment> Items, long TotalCount)> GetByUserIdPagedAsync(string userId, int page, int limit);
     Task<bool> MarkPaidAsync(long orderCode, string? reference, string? note = null, IClientSessionHandle? session = null);
     Task<bool> MarkFailedAsync(long orderCode, string? note = null, IClientSessionHandle? session = null);
     Task<bool> ExpireIfPastDueAsync(long orderCode, DateTime utcNow, IClientSessionHandle? session = null);
@@ -21,4 +23,5 @@ public interface IPaymentRepository
     Task<List<Payment>> GetRecentPaymentsAsync(int limit);
     Task<List<Payment>> GetAllPaymentsAsync();
     Task<PaymentAggregateStats> GetStoreStatsAsync();
+    Task<Dictionary<string, decimal>> GetDailyRevenueAsync(DateTime startUtc, string timeZoneOffset = "+07:00");
 }

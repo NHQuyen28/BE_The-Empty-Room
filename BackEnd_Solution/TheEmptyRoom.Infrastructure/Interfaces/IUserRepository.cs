@@ -32,6 +32,8 @@ public interface IUserRepository
     Task<bool> EnsureUserHasDefaultSkinAsync(User user, string defaultItemKey = DefaultSkins.DefaultCharacterId);
     Task<(List<User> Items, long TotalCount)> GetUsersAsync(int page, int limit, string? search = null, string? status = null);
     Task<long> GetTotalUsersCountAsync();
+    Task<long> GetActiveNonAdminUsersCountAsync();
     Task<long> GetPayingUsersCountAsync();
+    Task<Dictionary<string, long>> GetDailyNewUsersAsync(DateTime startUtc, string timeZoneOffset = "+07:00");
     Task<List<User>> GetRecentUsersAsync(int limit);
 }

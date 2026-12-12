@@ -115,16 +115,29 @@ public class AdminStoreController : ControllerBase
     [HttpPut("orders/{id}/cancel")]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> CancelOrder(string id, [FromBody] string? note = null)
     {
         var cancelNote = note ?? "Admin hủy đơn hàng thủ công";
         var success = await _paymentRepository.CancelOrderAsync(id, cancelNote);
         if (!success)
         {
-            return NotFound(ApiResponse<object>.Fail($"Không tìm thấy đơn hàng '{id}' hoặc không thể hủy."));
+            Payment? existingOrder = long.TryParse(id, out var parsedOrderCode)
+                ? await _paymentRepository.GetByOrderCodeAsync(parsedOrderCode)
+                : await _paymentRepository.GetByIdAsync(id);
+
+            if (existingOrder is null)
+            {
+                return NotFound(ApiResponse<object>.Fail($"Không tìm thấy đơn hàng '{id}'."));
+            }
+
+            return Conflict(ApiResponse<object>.Fail(
+                $"Đơn hàng '{id}' đang ở trạng thái cuối '{existingOrder.Status}' và không thể hủy.",
+                errorCode: AuthErrorCodes.OrderAlreadyTerminal));
         }
 
         InvalidateStoreStatsCache();
+        _cache?.Remove(StoreCacheKeys.AdminDashboardKpis);
 
         // Best-effort cancellation on PayOS gateway (outside any DB transaction).
         if (_paymentService?.IsConfigured == true)

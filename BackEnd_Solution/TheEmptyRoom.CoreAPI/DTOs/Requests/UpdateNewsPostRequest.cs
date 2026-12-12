@@ -13,6 +13,7 @@ public class UpdateNewsPostRequest
     public string? Summary { get; set; }
     public string? BodyText { get; set; }
     public string? ImageUrl { get; set; }
+    [RegularExpression("^(published|draft)$", ErrorMessage = "Trạng thái không hợp lệ (published, draft).")]
     public string? Status { get; set; }
     public bool? Pinned { get; set; }
 }

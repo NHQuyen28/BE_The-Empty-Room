@@ -25,6 +25,11 @@ public class FileStorageService : IFileStorageService
     };
     private const long MaxFileSizeInBytes = 10 * 1024 * 1024; // 10 MB
 
+    private static readonly byte[] PngSignature = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+    private static readonly byte[] JpegSignature = { 0xFF, 0xD8, 0xFF };
+    private static readonly byte[] RiffSignature = { 0x52, 0x49, 0x46, 0x46 }; // "RIFF"
+    private static readonly byte[] WebpSignature = { 0x57, 0x45, 0x42, 0x50 }; // "WEBP"
+
     public FileStorageService(
         IWebHostEnvironment environment,
         IOptions<CloudinarySettings>? cloudinaryOptions = null,
@@ -67,7 +72,7 @@ public class FileStorageService : IFileStorageService
         return string.IsNullOrWhiteSpace(baseFolder) ? "the-empty-room" : baseFolder;
     }
 
-    private static string ValidateImageAndGetExtension(IFormFile file)
+    internal static string ValidateImageAndGetExtension(IFormFile file)
     {
         if (file == null || file.Length == 0)
         {
@@ -85,7 +90,52 @@ public class FileStorageService : IFileStorageService
             throw new ArgumentException("Định dạng tệp không hợp lệ. Chỉ chấp nhận các định dạng: PNG, JPG, JPEG, WEBP.");
         }
 
-        return extension.ToLowerInvariant();
+        var normalizedExt = extension.ToLowerInvariant();
+        ValidateImageMagicBytes(file, normalizedExt);
+        return normalizedExt;
+    }
+
+    /// <summary>
+    /// Verifies file header Magic Bytes (PNG, JPEG, WEBP) to prevent disguised malicious uploads (e.g. .exe renamed to .png).
+    /// Always resets seekable stream position to 0 after inspecting the header.
+    /// </summary>
+    internal static void ValidateImageMagicBytes(IFormFile file, string normalizedExtension)
+    {
+        using var stream = file.OpenReadStream();
+        if (stream == null)
+        {
+            throw new ArgumentException("Nội dung tệp không hợp lệ.");
+        }
+        var header = new byte[12];
+        var bytesRead = 0;
+        while (bytesRead < header.Length)
+        {
+            var read = stream.Read(header, bytesRead, header.Length - bytesRead);
+            if (read == 0) break;
+            bytesRead += read;
+        }
+
+        if (stream.CanSeek)
+        {
+            stream.Position = 0;
+        }
+
+        var isValid = normalizedExtension switch
+        {
+            ".png" => bytesRead >= PngSignature.Length &&
+                      header.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature),
+            ".jpg" or ".jpeg" => bytesRead >= JpegSignature.Length &&
+                                 header.AsSpan(0, JpegSignature.Length).SequenceEqual(JpegSignature),
+            ".webp" => bytesRead >= 12 &&
+                       header.AsSpan(0, 4).SequenceEqual(RiffSignature) &&
+                       header.AsSpan(8, 4).SequenceEqual(WebpSignature),
+            _ => false
+        };
+
+        if (!isValid)
+        {
+            throw new ArgumentException("Nội dung tệp không khớp định dạng ảnh hợp lệ (PNG, JPG/JPEG, WEBP).");
+        }
     }
 
     private string GetWebRootPath()
@@ -164,23 +214,6 @@ public class FileStorageService : IFileStorageService
             await file.CopyToAsync(stream);
         }
 
-        // Đồng bộ thêm vào FE public/images/UploadPosts nếu đang chạy dev local cùng repo
-        try
-        {
-            var feUploadPostsDir = Path.GetFullPath(Path.Combine(
-                _environment.ContentRootPath,
-                "..", "..", "..", "FE_The-Empty-Room", "public", "images", "UploadPosts"));
-            if (Directory.Exists(feUploadPostsDir))
-            {
-                var feFilePath = Path.Combine(feUploadPostsDir, uniqueFileName);
-                File.Copy(filePath, feFilePath, overwrite: true);
-            }
-        }
-        catch
-        {
-            // Bỏ qua nếu chạy trên môi trường deploy độc lập
-        }
-
         return $"/images/UploadPosts/{uniqueFileName}";
     }
 
@@ -220,28 +253,6 @@ public class FileStorageService : IFileStorageService
         using (var stream = new FileStream(filePath, FileMode.Create))
         {
             await file.CopyToAsync(stream);
-        }
-
-        // Đồng bộ thêm vào FE public/images/characters/multiplay-characters/{skinId} nếu đang chạy dev local cùng repo
-        try
-        {
-            var fePublicDir = Path.GetFullPath(Path.Combine(
-                _environment.ContentRootPath,
-                "..", "..", "..", "FE_The-Empty-Room", "public"));
-            if (Directory.Exists(fePublicDir))
-            {
-                var feSkinDir = Path.Combine(fePublicDir, "images", "characters", "multiplay-characters", sanitizedSkinId);
-                if (!Directory.Exists(feSkinDir))
-                {
-                    Directory.CreateDirectory(feSkinDir);
-                }
-                var feFilePath = Path.Combine(feSkinDir, uniqueFileName);
-                File.Copy(filePath, feFilePath, overwrite: true);
-            }
-        }
-        catch
-        {
-            // Bỏ qua nếu chạy trên môi trường deploy độc lập
         }
 
         return $"/images/characters/multiplay-characters/{sanitizedSkinId}/{uniqueFileName}";

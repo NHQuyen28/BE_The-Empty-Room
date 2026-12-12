@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using TheEmptyRoom.Infrastructure.Data;
 
-namespace TheEmptyRoom.Infrastructure.Ultilities;
+namespace TheEmptyRoom.Infrastructure.Utilities;
 
 public class EmailSender
 {
