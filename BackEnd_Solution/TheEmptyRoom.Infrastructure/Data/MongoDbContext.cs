@@ -168,9 +168,47 @@ public class MongoDbContext
         try
         {
             var skinItemKeyIndex = Builders<Skin>.IndexKeys.Ascending(s => s.ItemKey);
-            Skins.Indexes.CreateOne(new CreateIndexModel<Skin>(
-                skinItemKeyIndex,
-                new CreateIndexOptions { Unique = true, Name = "ux_skins_item_key" }));
+            var skinActiveSortIndex = Builders<Skin>.IndexKeys
+                .Ascending(s => s.Status)
+                .Ascending(s => s.SortOrder)
+                .Descending(s => s.CreatedAt)
+                .Descending(s => s.Id);
+            var skinAdminCreatedAtIndex = Builders<Skin>.IndexKeys
+                .Descending(s => s.CreatedAt)
+                .Descending(s => s.Id);
+            var skinStatusCreatedAtIndex = Builders<Skin>.IndexKeys
+                .Ascending(s => s.Status)
+                .Descending(s => s.CreatedAt)
+                .Descending(s => s.Id);
+
+            Skins.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<Skin>(
+                    skinItemKeyIndex,
+                    new CreateIndexOptions { Unique = true, Name = "ux_skins_item_key" }),
+                new CreateIndexModel<Skin>(
+                    skinActiveSortIndex,
+                    new CreateIndexOptions { Name = "ix_skins_status_sortorder_createdat_id" }),
+                new CreateIndexModel<Skin>(
+                    skinAdminCreatedAtIndex,
+                    new CreateIndexOptions { Name = "ix_skins_createdat_id" }),
+                new CreateIndexModel<Skin>(
+                    skinStatusCreatedAtIndex,
+                    new CreateIndexOptions { Name = "ix_skins_status_createdat_id" })
+            });
+
+            // Backfill legacy Skin documents missing OCC version or sortOrder
+            Skins.UpdateMany(
+                Builders<Skin>.Filter.Or(
+                    Builders<Skin>.Filter.Exists("version", false),
+                    Builders<Skin>.Filter.Eq("version", MongoDB.Bson.BsonNull.Value)),
+                Builders<Skin>.Update.Set("version", 1L));
+
+            Skins.UpdateMany(
+                Builders<Skin>.Filter.Or(
+                    Builders<Skin>.Filter.Exists("sortOrder", false),
+                    Builders<Skin>.Filter.Eq("sortOrder", MongoDB.Bson.BsonNull.Value)),
+                Builders<Skin>.Update.Set("sortOrder", 0));
 
             // Dọn các trường cũ không còn dùng trong collection Skins
             Skins.UpdateMany(

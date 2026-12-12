@@ -6,7 +6,7 @@ namespace TheEmptyRoom.Infrastructure.Interfaces;
 public interface IPayOSPaymentService
 {
     bool IsConfigured { get; }
-    Task<CreatePaymentLinkResponse> CreateAsync(string userId, string itemKey, decimal? expectedAmount = null, DateTime? expectedUpdatedAt = null);
+    Task<CreatePaymentLinkResponse> CreateAsync(string userId, string itemKey, decimal? expectedAmount = null, DateTime? expectedUpdatedAt = null, long? expectedVersion = null);
     Task<PaymentStatusResult?> GetStatusAsync(string userId, long orderCode, bool isAdmin = false);
     Task<bool> ProcessWebhookAsync(Webhook webhook);
     Task<bool> CancelPayOSLinkAsync(long orderCode, string? reason = null);

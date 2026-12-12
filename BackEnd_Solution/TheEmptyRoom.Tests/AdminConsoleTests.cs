@@ -358,8 +358,14 @@ public class AdminConsoleTests
             new() { ItemKey = "SKIN_3", Status = "hidden" }
         };
 
-        _paymentRepoMock.Setup(r => r.GetAllPaymentsAsync()).ReturnsAsync(payments);
-        _skinRepoMock.Setup(r => r.GetAllAsync()).ReturnsAsync(skins);
+        _paymentRepoMock.Setup(r => r.GetStoreStatsAsync()).ReturnsAsync(new PaymentAggregateStats
+        {
+            TotalRevenue = 150000,
+            TotalOrders = 3,
+            SuccessOrders = 2,
+            CancelledOrders = 1
+        });
+        _skinRepoMock.Setup(r => r.GetSkinCountsAsync()).ReturnsAsync((2L, 3L));
 
         // Act
         var result = await _storeController.GetStoreStats();
@@ -470,12 +476,12 @@ public class AdminConsoleTests
     {
         // Arrange
         var now = DateTime.UtcNow;
-        var skins = new List<Skin>
-        {
-            new() { Id = "s1", ItemKey = "soldier", Name = "Soldier", Description = "Tactical armor", Status = "active", SalesCount = 3, Revenue = 6000, CreatedAt = now.AddHours(-2), UpdatedAt = now.AddHours(-1) },
-            new() { Id = "s2", ItemKey = "student", Name = "College Student", Description = "Hidden campus suit", Status = "hidden", SalesCount = 0, Revenue = 0, CreatedAt = now.AddHours(-1), UpdatedAt = now }
-        };
-        _skinRepoMock.Setup(r => r.GetAllAsync()).ReturnsAsync(skins);
+        var soldier = new Skin { Id = "s1", ItemKey = "soldier", Name = "Soldier", Description = "Tactical armor", Status = "active", SalesCount = 3, Revenue = 6000, CreatedAt = now.AddHours(-2), UpdatedAt = now.AddHours(-1) };
+        var student = new Skin { Id = "s2", ItemKey = "student", Name = "College Student", Description = "Hidden campus suit", Status = "hidden", SalesCount = 0, Revenue = 0, CreatedAt = now.AddHours(-1), UpdatedAt = now };
+
+        _skinRepoMock.Setup(r => r.GetPagedAsync("all", null, 1, 50)).ReturnsAsync((new List<Skin> { student, soldier }, 2L));
+        _skinRepoMock.Setup(r => r.GetPagedAsync("hidden", null, 1, 50)).ReturnsAsync((new List<Skin> { student }, 1L));
+        _skinRepoMock.Setup(r => r.GetPagedAsync("all", "TACTICAL", 1, 50)).ReturnsAsync((new List<Skin> { soldier }, 1L));
 
         // Act: default "all" returns both active & hidden, newest first
         var allResult = Assert.IsType<OkObjectResult>(await _storeController.GetSkins());
@@ -510,7 +516,7 @@ public class AdminConsoleTests
         var existing = new Skin { Id = skinId, Status = "active" };
 
         _skinRepoMock.Setup(r => r.GetByIdAsync(skinId)).ReturnsAsync(existing);
-        _skinRepoMock.Setup(r => r.UpdateAsync(It.IsAny<Skin>())).Returns(Task.CompletedTask);
+        _skinRepoMock.Setup(r => r.UpdateStatusAsync(skinId, "hidden", It.IsAny<DateTime>())).ReturnsAsync(true);
 
         // Act
         var result = await _storeController.ToggleSkinStatus(skinId, null);

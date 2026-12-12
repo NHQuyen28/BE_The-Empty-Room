@@ -921,7 +921,29 @@ public class InMemoryPaymentRepository : IPaymentRepository
     public Task<List<Payment>> GetRecentPaymentsAsync(int limit) =>
         Task.FromResult(_store.Values.OrderByDescending(p => p.CreatedAt).Take(limit).ToList());
 
-    public Task<List<Payment>> GetAllPaymentsAsync() => Task.FromResult(_store.Values.ToList());
+    public int GetStoreStatsCallCount { get; private set; }
+    public int GetAllPaymentsCallCount { get; private set; }
+
+    public Task<List<Payment>> GetAllPaymentsAsync()
+    {
+        GetAllPaymentsCallCount++;
+        return Task.FromResult(_store.Values.ToList());
+    }
+
+    public Task<PaymentAggregateStats> GetStoreStatsAsync()
+    {
+        GetStoreStatsCallCount++;
+        var values = _store.Values.ToList();
+        return Task.FromResult(new PaymentAggregateStats
+        {
+            TotalOrders = values.Count,
+            TotalRevenue = values.Where(p => PaymentStatus.IsSuccess(p.Status)).Sum(p => p.Amount),
+            SuccessOrders = values.Count(p => PaymentStatus.IsSuccess(p.Status)),
+            PendingOrders = values.Count(p => PaymentStatus.IsPending(p.Status)),
+            CancelledOrders = values.Count(p => PaymentStatus.IsCancelled(p.Status)),
+            FailedOrders = values.Count(p => PaymentStatus.IsFailed(p.Status))
+        });
+    }
 
     internal Dictionary<long, (string Status, string? Ref, DateTime? PaidAt, string? Note)> CreateSnapshot() =>
         _store.ToDictionary(kv => kv.Key, kv => (kv.Value.Status, kv.Value.TransactionRef, kv.Value.PaidAt, kv.Value.Note));
@@ -954,24 +976,86 @@ public class InMemoryPaymentRepository : IPaymentRepository
 public class InMemorySkinRepository : ISkinRepository
 {
     private readonly ConcurrentDictionary<string, Skin> _store = new();
+    private readonly object _lock = new();
     public int GetActiveCallCount { get; private set; }
+    public int GetPagedCallCount { get; private set; }
 
     public void Seed(Skin skin)
     {
         skin.Id ??= ObjectId.GenerateNewId().ToString();
+        if (skin.Version <= 0) skin.Version = 1;
         _store[skin.Id] = skin;
     }
 
-    public Task<List<Skin>> GetAllAsync() => Task.FromResult(_store.Values.ToList());
+    public Task<List<Skin>> GetAllAsync() => Task.FromResult(
+        _store.Values
+            .OrderByDescending(s => s.CreatedAt)
+            .ThenByDescending(s => s.Id, StringComparer.Ordinal)
+            .ToList());
 
     public Task<List<Skin>> GetActiveAsync()
     {
         GetActiveCallCount++;
-        return Task.FromResult(_store.Values.Where(s => string.Equals(s.Status, "active", StringComparison.OrdinalIgnoreCase)).ToList());
+        return Task.FromResult(
+            _store.Values
+                .Where(s => string.Equals(s.Status, "active", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(s => s.SortOrder)
+                .ThenByDescending(s => s.CreatedAt)
+                .ThenByDescending(s => s.Id, StringComparer.Ordinal)
+                .ToList());
     }
 
-    public Task<Skin?> GetByIdAsync(string id) =>
-        Task.FromResult(_store.TryGetValue(id, out var s) ? s : null);
+    public Task<(List<Skin> Items, long TotalCount)> GetPagedAsync(
+        string? status = null,
+        string? search = null,
+        int page = 1,
+        int limit = 50)
+    {
+        GetPagedCallCount++;
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+
+        IEnumerable<Skin> query = _store.Values;
+        if (!string.IsNullOrWhiteSpace(status) &&
+            !string.Equals(status.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var normalizedStatus = status.Trim().ToLowerInvariant();
+            query = query.Where(s => string.Equals(s.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var escaped = System.Text.RegularExpressions.Regex.Escape(search.Trim());
+            var regex = new System.Text.RegularExpressions.Regex(escaped, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            query = query.Where(s =>
+                (!string.IsNullOrEmpty(s.Name) && regex.IsMatch(s.Name)) ||
+                (!string.IsNullOrEmpty(s.ItemKey) && regex.IsMatch(s.ItemKey)) ||
+                (!string.IsNullOrEmpty(s.Description) && regex.IsMatch(s.Description)));
+        }
+
+        var ordered = query
+            .OrderByDescending(s => s.CreatedAt)
+            .ThenByDescending(s => s.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var total = ordered.LongCount();
+        var items = ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList();
+        return Task.FromResult((items, total));
+    }
+
+    public Task<(long ActiveCount, long TotalCount)> GetSkinCountsAsync()
+    {
+        var values = _store.Values.ToList();
+        long active = values.Count(s => string.Equals(s.Status, "active", StringComparison.OrdinalIgnoreCase));
+        return Task.FromResult((active, (long)values.Count));
+    }
+
+    public Task<Skin?> GetByIdAsync(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return Task.FromResult<Skin?>(null);
+        if (_store.TryGetValue(id, out var s)) return Task.FromResult<Skin?>(s);
+        return GetByKeyAsync(id);
+    }
 
     public Task<Skin?> GetByKeyAsync(string itemKey, IClientSessionHandle? session = null) =>
         Task.FromResult(_store.Values.FirstOrDefault(s => string.Equals(s.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase)));
@@ -979,14 +1063,46 @@ public class InMemorySkinRepository : ISkinRepository
     public Task<Skin> CreateAsync(Skin skin)
     {
         skin.Id ??= ObjectId.GenerateNewId().ToString();
+        if (skin.Version <= 0) skin.Version = 1;
         _store[skin.Id] = skin;
         return Task.FromResult(skin);
     }
 
-    public Task UpdateAsync(Skin skin)
+    public Task<Skin?> UpdateCatalogFieldsAsync(string id, SkinCatalogUpdate update)
     {
-        if (!string.IsNullOrEmpty(skin.Id)) _store[skin.Id] = skin;
-        return Task.CompletedTask;
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(id, out var skin))
+                return Task.FromResult<Skin?>(null);
+
+            if (!string.IsNullOrWhiteSpace(update.Name)) skin.Name = update.Name;
+            if (!string.IsNullOrWhiteSpace(update.Category)) skin.Category = update.Category;
+            if (update.Price.HasValue) skin.Price = update.Price.Value;
+            if (!string.IsNullOrWhiteSpace(update.Description)) skin.Description = update.Description;
+            if (update.ImageUrls != null) skin.ImageUrls = update.ImageUrls;
+            if (update.ImageUrl != null) skin.ImageUrl = update.ImageUrl;
+            if (update.ImagePlaceholderText != null) skin.ImagePlaceholderText = update.ImagePlaceholderText;
+            if (!string.IsNullOrWhiteSpace(update.Status)) skin.Status = update.Status.Trim().ToLowerInvariant();
+            if (update.SortOrder.HasValue) skin.SortOrder = update.SortOrder.Value;
+
+            skin.UpdatedAt = DateTime.UtcNow;
+            skin.Version = Math.Max(1, skin.Version) + 1;
+            return Task.FromResult<Skin?>(skin);
+        }
+    }
+
+    public Task<bool> UpdateStatusAsync(string id, string status, DateTime updatedAt)
+    {
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(id, out var skin))
+                return Task.FromResult(false);
+
+            skin.Status = status.Trim().ToLowerInvariant();
+            skin.UpdatedAt = updatedAt;
+            skin.Version = Math.Max(1, skin.Version) + 1;
+            return Task.FromResult(true);
+        }
     }
 
     public Task DeleteAsync(string id)
@@ -997,8 +1113,11 @@ public class InMemorySkinRepository : ISkinRepository
 
     public Task IncrementSalesAsync(string itemKey, decimal amount, IClientSessionHandle? session = null)
     {
-        var s = _store.Values.FirstOrDefault(x => string.Equals(x.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase));
-        if (s != null) { s.SalesCount++; s.Revenue += amount; }
+        lock (_lock)
+        {
+            var s = _store.Values.FirstOrDefault(x => string.Equals(x.ItemKey, itemKey, StringComparison.OrdinalIgnoreCase));
+            if (s != null) { s.SalesCount++; s.Revenue += amount; }
+        }
         return Task.CompletedTask;
     }
 

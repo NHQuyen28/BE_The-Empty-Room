@@ -413,7 +413,7 @@ public class WebPlatformComponentTests
         };
 
         var res = Assert.IsType<OkObjectResult>(await controller.GetActiveSkins());
-        var resp = Assert.IsType<ApiResponse<List<SkinResponse>>>(res.Value);
+        var resp = Assert.IsType<ApiResponse<List<PublicSkinResponse>>>(res.Value);
         var item = Assert.Single(resp.Data!);
         Assert.True(item.Owned);
         Assert.Equal("/img1.png", item.ImageUrl);
@@ -632,13 +632,13 @@ public class WebPlatformComponentTests
         var storeCtrl = new AdminStoreController(skinRepo.Object, payRepo.Object);
 
         // 0 and 5 rejected
-        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s0", Name = "S0", Price = 1000, ImageUrls = new() }));
-        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s5", Name = "S5", Price = 1000, ImageUrls = new() { "/1", "/2", "/3", "/4", "/5" } }));
+        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s0", Name = "S0", Price = 20000, ImageUrls = new() }));
+        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s5", Name = "S5", Price = 20000, ImageUrls = new() { "/1", "/2", "/3", "/4", "/5" } }));
 
         // 1 and 4 accepted
-        var res1 = Assert.IsType<ObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s1", Name = "S1", Price = 1000, ImageUrls = new() { "/1.png" } }));
+        var res1 = Assert.IsType<ObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s1", Name = "S1", Price = 20000, ImageUrls = new() { "/1.png" } }));
         Assert.Equal(StatusCodes.Status201Created, res1.StatusCode);
-        var res4 = Assert.IsType<ObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s4", Name = "S4", Price = 1000, ImageUrls = new() { "/1", "/2", "/3", "/4" } }));
+        var res4 = Assert.IsType<ObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "s4", Name = "S4", Price = 20000, ImageUrls = new() { "/1", "/2", "/3", "/4" } }));
         Assert.Equal(StatusCodes.Status201Created, res4.StatusCode);
 
         // Pagination clamping
@@ -664,7 +664,7 @@ public class WebPlatformComponentTests
 
         skinRepo.Setup(r => r.GetByKeyAsync("kane")).ReturnsAsync(new Skin { ItemKey = "kane" });
         var storeCtrl = new AdminStoreController(skinRepo.Object, payRepo.Object);
-        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "kane", Name = "Kane", Price = 0, ImageUrls = new() { "/1.png" } }));
+        Assert.IsType<BadRequestObjectResult>(await storeCtrl.CreateSkin(new CreateSkinRequest { ItemKey = "kane", Name = "Kane", Price = 20000, ImageUrls = new() { "/1.png" } }));
 
         var existing = new User { Id = "u1", Username = "p1", Role = "user", Status = "ACTIVE" };
         userRepo.Setup(r => r.GetByIdAsync("u1")).ReturnsAsync(existing);

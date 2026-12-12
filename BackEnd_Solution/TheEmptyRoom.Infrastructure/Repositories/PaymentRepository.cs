@@ -313,4 +313,109 @@ public class PaymentRepository : IPaymentRepository
     {
         return await _context.Payments.Find(_ => true).ToListAsync();
     }
+
+    /// <summary>
+    /// Computes store revenue and order counts directly inside MongoDB via Aggregation Pipeline ($project + $group)
+    /// without loading the Payments collection into application RAM.
+    /// </summary>
+    public async Task<PaymentAggregateStats> GetStoreStatsAsync()
+    {
+        var pipeline = new[]
+        {
+            new BsonDocument("$project", new BsonDocument
+            {
+                {
+                    "normalizedStatus",
+                    new BsonDocument("$toLower", new BsonDocument("$ifNull", new BsonArray
+                    {
+                        "$status",
+                        new BsonDocument("$ifNull", new BsonArray { "$Status", "" })
+                    }))
+                },
+                {
+                    "effectiveAmount",
+                    new BsonDocument("$ifNull", new BsonArray
+                    {
+                        "$amount",
+                        new BsonDocument("$ifNull", new BsonArray { "$Amount", new BsonDecimal128(0m) })
+                    })
+                }
+            }),
+            new BsonDocument("$group", new BsonDocument
+            {
+                { "_id", BsonNull.Value },
+                { "totalOrders", new BsonDocument("$sum", 1) },
+                {
+                    "totalRevenue",
+                    new BsonDocument("$sum", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$in", new BsonArray { "$normalizedStatus", new BsonArray { "success", "paid" } }),
+                        "$effectiveAmount",
+                        new BsonDecimal128(0m)
+                    }))
+                },
+                {
+                    "successOrders",
+                    new BsonDocument("$sum", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$in", new BsonArray { "$normalizedStatus", new BsonArray { "success", "paid" } }),
+                        1,
+                        0
+                    }))
+                },
+                {
+                    "pendingOrders",
+                    new BsonDocument("$sum", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$eq", new BsonArray { "$normalizedStatus", "pending" }),
+                        1,
+                        0
+                    }))
+                },
+                {
+                    "cancelledOrders",
+                    new BsonDocument("$sum", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$in", new BsonArray { "$normalizedStatus", new BsonArray { "cancel", "cancelled" } }),
+                        1,
+                        0
+                    }))
+                },
+                {
+                    "failedOrders",
+                    new BsonDocument("$sum", new BsonDocument("$cond", new BsonArray
+                    {
+                        new BsonDocument("$eq", new BsonArray { "$normalizedStatus", "failed" }),
+                        1,
+                        0
+                    }))
+                }
+            })
+        };
+
+        var doc = await _context.Payments.Aggregate<BsonDocument>(pipeline).FirstOrDefaultAsync();
+        if (doc == null)
+        {
+            return new PaymentAggregateStats();
+        }
+
+        return new PaymentAggregateStats
+        {
+            TotalRevenue = doc.TryGetValue("totalRevenue", out var rev) ? ToDecimalSafe(rev) : 0m,
+            TotalOrders = doc.TryGetValue("totalOrders", out var total) ? total.ToInt64() : 0,
+            SuccessOrders = doc.TryGetValue("successOrders", out var succ) ? succ.ToInt64() : 0,
+            PendingOrders = doc.TryGetValue("pendingOrders", out var pend) ? pend.ToInt64() : 0,
+            CancelledOrders = doc.TryGetValue("cancelledOrders", out var canc) ? canc.ToInt64() : 0,
+            FailedOrders = doc.TryGetValue("failedOrders", out var fail) ? fail.ToInt64() : 0
+        };
+    }
+
+    private static decimal ToDecimalSafe(BsonValue value) => value.BsonType switch
+    {
+        BsonType.Decimal128 => Decimal128.ToDecimal(value.AsDecimal128),
+        BsonType.Int32 => value.AsInt32,
+        BsonType.Int64 => value.AsInt64,
+        BsonType.Double => Convert.ToDecimal(value.AsDouble),
+        _ => 0m
+    };
 }

@@ -523,14 +523,14 @@ public class WebPlatformIntegrationTests
         var buyerToken = await LoginAndGetTokenAsync(client, "buyer_tr17", "Password123!");
 
         // Prime cache
-        var initialList = await client.GetFromJsonAsync<ApiResponse<List<SkinResponse>>>("/api/store/skins", JsonOpts);
+        var initialList = await client.GetFromJsonAsync<ApiResponse<List<PublicSkinResponse>>>("/api/store/skins", JsonOpts);
         Assert.Contains(initialList!.Data!, s => s.ItemKey == "vanguard");
 
         // Toggle active -> hidden (invalidates ter_active_skins cache)
         var hideRes = await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/store/skins/{skin.Id}/status", adminToken, new SkinStatusRequest { Status = "hidden" }));
         Assert.Equal(HttpStatusCode.OK, hideRes.StatusCode);
 
-        var afterHide = await client.GetFromJsonAsync<ApiResponse<List<SkinResponse>>>("/api/store/skins", JsonOpts);
+        var afterHide = await client.GetFromJsonAsync<ApiResponse<List<PublicSkinResponse>>>("/api/store/skins", JsonOpts);
         Assert.DoesNotContain(afterHide!.Data!, s => s.ItemKey == "vanguard");
 
         // Checkout blocked while hidden (409)

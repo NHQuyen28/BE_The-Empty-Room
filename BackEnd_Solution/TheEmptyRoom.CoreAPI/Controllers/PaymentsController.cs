@@ -151,7 +151,8 @@ public class PaymentsController : ControllerBase
                 userId,
                 request.ItemKey,
                 request.Amount,
-                request.ExpectedUpdatedAt);
+                request.ExpectedUpdatedAt,
+                request.ExpectedVersion);
             var createdAt = DateTime.UtcNow;
             var expiryTime = payment.ExpiredAt.HasValue
                 ? DateTimeOffset.FromUnixTimeSeconds(payment.ExpiredAt.Value).UtcDateTime

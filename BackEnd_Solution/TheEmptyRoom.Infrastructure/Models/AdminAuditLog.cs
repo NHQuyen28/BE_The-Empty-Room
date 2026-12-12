@@ -8,6 +8,11 @@ public static class AdminAuditActions
     public const string UpdateUser = "UPDATE_USER";
     public const string BanUser = "BAN_USER";
     public const string UnbanUser = "UNBAN_USER";
+    public const string CreateSkin = "CREATE_SKIN";
+    public const string UpdateSkin = "UPDATE_SKIN";
+    public const string UpdateSkinStatus = "UPDATE_SKIN_STATUS";
+    public const string DeleteSkin = "DELETE_SKIN";
+    public const string CancelOrder = "CANCEL_ORDER";
 }
 
 [BsonIgnoreExtraElements]

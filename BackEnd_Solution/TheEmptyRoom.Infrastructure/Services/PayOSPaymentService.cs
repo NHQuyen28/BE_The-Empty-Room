@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
@@ -21,6 +22,7 @@ public class PayOSPaymentService : IPayOSPaymentService
     private readonly IUserRepository _userRepository;
     private readonly ILogger<PayOSPaymentService> _logger;
     private readonly IMongoTransactionRunner? _transactionRunner;
+    private readonly IMemoryCache? _cache;
 
     public PayOSPaymentService(
         PayOSClient client,
@@ -29,7 +31,8 @@ public class PayOSPaymentService : IPayOSPaymentService
         ISkinRepository skinRepository,
         IUserRepository userRepository,
         ILogger<PayOSPaymentService> logger,
-        IMongoTransactionRunner? transactionRunner = null)
+        IMongoTransactionRunner? transactionRunner = null,
+        IMemoryCache? cache = null)
     {
         _client = client;
         _settings = settings.Value;
@@ -38,6 +41,7 @@ public class PayOSPaymentService : IPayOSPaymentService
         _userRepository = userRepository;
         _logger = logger;
         _transactionRunner = transactionRunner;
+        _cache = cache;
     }
 
     public bool IsConfigured => _settings.IsConfigured;
@@ -156,13 +160,14 @@ public class PayOSPaymentService : IPayOSPaymentService
         string userId,
         string itemKey,
         decimal? expectedAmount = null,
-        DateTime? expectedUpdatedAt = null)
+        DateTime? expectedUpdatedAt = null,
+        long? expectedVersion = null)
     {
         if (!IsConfigured)
             throw new InvalidOperationException("PayOS is not configured.");
 
         // Step 1 (Snapshot Isolation ACID Transaction — zero external I/O):
-        // Atomically validate User, Skin availability, ownership, and OCC snapshot (Price & UpdatedAt),
+        // Atomically validate User, Skin availability, ownership, and OCC snapshot (Price & Version),
         // then create the pending Payment record with 5-minute ExpiryTime.
         async Task<Payment> ValidateAndCreatePendingPaymentAsync(IClientSessionHandle? session, CancellationToken _)
         {
@@ -177,7 +182,7 @@ public class PayOSPaymentService : IPayOSPaymentService
             if (user.OwnedItemKeys != null && user.OwnedItemKeys.Contains(skin.ItemKey, StringComparer.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Skin '{skin.Name}' has already been purchased.");
 
-            if (skin.HasChangedSince(expectedAmount, expectedUpdatedAt))
+            if (skin.HasChangedSince(expectedAmount, expectedVersion, expectedUpdatedAt))
                 throw new InvalidOperationException(Skin.ChangedOrUnavailableMessage);
 
             var orderCode = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() * 1000) + RandomNumberGenerator.GetInt32(100, 999);
@@ -198,6 +203,7 @@ public class PayOSPaymentService : IPayOSPaymentService
                 UserEmail = user.Email,
                 ItemKey = skin.ItemKey,
                 ItemName = skin.Name,
+                SkinVersion = skin.Version,
                 OrderCode = orderCode,
                 Amount = billedAmount,
                 PaymentGateway = "PayOS",
@@ -378,12 +384,16 @@ public class PayOSPaymentService : IPayOSPaymentService
             return true;
         }
 
-        if (_transactionRunner is not null)
+        var completed = _transactionRunner is not null
+            ? await _transactionRunner.ExecuteInTransactionAsync(ExecuteStepsAsync, cancellationToken)
+            : await ExecuteStepsAsync(null, cancellationToken);
+
+        if (completed)
         {
-            return await _transactionRunner.ExecuteInTransactionAsync(ExecuteStepsAsync, cancellationToken);
+            _cache?.Remove(StoreCacheKeys.AdminStoreStats);
         }
 
-        return await ExecuteStepsAsync(null, cancellationToken);
+        return completed;
     }
 
     private async Task<Payment> ReloadPaymentAsync(long orderCode, Payment fallback)

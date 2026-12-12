@@ -70,6 +70,10 @@ public class Payment
     [BsonElement("itemName")]
     public string ItemName { get; set; } = string.Empty;
 
+    [BsonElement("skinVersion")]
+    [BsonIgnoreIfNull]
+    public long? SkinVersion { get; set; }
+
     [BsonElement("orderCode")]
     public long OrderCode { get; set; }
 

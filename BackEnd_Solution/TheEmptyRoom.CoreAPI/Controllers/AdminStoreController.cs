@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
@@ -13,45 +14,63 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/admin/store")]
 public class AdminStoreController : ControllerBase
 {
+    public const string AdminStoreStatsCacheKey = StoreCacheKeys.AdminStoreStats;
+    private const decimal MinSkinPriceVnd = 2000m;
+    private const decimal MaxSkinPriceVnd = 100000000m;
+
     private readonly ISkinRepository _skinRepository;
     private readonly IPaymentRepository _paymentRepository;
     private readonly IMemoryCache? _cache;
     private readonly IPayOSPaymentService? _paymentService;
+    private readonly IAdminAuditLogRepository? _auditLogRepository;
 
     public AdminStoreController(
         ISkinRepository skinRepository,
         IPaymentRepository paymentRepository,
         IMemoryCache? cache = null,
-        IPayOSPaymentService? paymentService = null)
+        IPayOSPaymentService? paymentService = null,
+        IAdminAuditLogRepository? auditLogRepository = null)
     {
         _skinRepository = skinRepository;
         _paymentRepository = paymentRepository;
         _cache = cache;
         _paymentService = paymentService;
+        _auditLogRepository = auditLogRepository;
     }
 
     [HttpGet("stats")]
     [ProducesResponseType(typeof(ApiResponse<AdminStoreStatsResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetStoreStats()
     {
-        var allPayments = await _paymentRepository.GetAllPaymentsAsync();
-        var allSkins = await _skinRepository.GetAllAsync();
-
-        var totalRevenue = allPayments
-            .Where(p => PaymentStatus.IsSuccess(p.Status))
-            .Sum(p => p.Amount);
-
-        var activeSkins = allSkins.Count(s => string.Equals(s.Status, "active", StringComparison.OrdinalIgnoreCase));
-
-        var response = new AdminStoreStatsResponse
+        AdminStoreStatsResponse response;
+        if (_cache != null)
         {
-            TotalRevenue = totalRevenue,
-            TotalOrders = allPayments.Count,
-            ActiveSkinsCount = activeSkins,
-            TotalSkinsCount = allSkins.Count
-        };
+            response = await _cache.GetOrCreateAsync(AdminStoreStatsCacheKey, async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(45);
+                return await ComputeStoreStatsFromDbAsync();
+            }) ?? new AdminStoreStatsResponse();
+        }
+        else
+        {
+            response = await ComputeStoreStatsFromDbAsync();
+        }
 
         return Ok(ApiResponse<AdminStoreStatsResponse>.Ok(response, "Store stats retrieved successfully."));
+    }
+
+    private async Task<AdminStoreStatsResponse> ComputeStoreStatsFromDbAsync()
+    {
+        var paymentStats = await _paymentRepository.GetStoreStatsAsync();
+        var (activeSkinsCount, totalSkinsCount) = await _skinRepository.GetSkinCountsAsync();
+
+        return new AdminStoreStatsResponse
+        {
+            TotalRevenue = paymentStats.TotalRevenue,
+            TotalOrders = paymentStats.TotalOrders,
+            ActiveSkinsCount = activeSkinsCount,
+            TotalSkinsCount = totalSkinsCount
+        };
     }
 
     [HttpGet("orders")]
@@ -105,6 +124,8 @@ public class AdminStoreController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"Không tìm thấy đơn hàng '{id}' hoặc không thể hủy."));
         }
 
+        InvalidateStoreStatsCache();
+
         // Best-effort cancellation on PayOS gateway (outside any DB transaction).
         if (_paymentService?.IsConfigured == true)
         {
@@ -118,6 +139,8 @@ public class AdminStoreController : ControllerBase
             }
         }
 
+        await WriteAuditLogAsync(AdminAuditActions.CancelOrder, id, reason: cancelNote);
+
         return Ok(ApiResponse<object>.Ok(null, $"Đơn hàng '{id}' đã được hủy thành công."));
     }
 
@@ -125,31 +148,24 @@ public class AdminStoreController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<List<SkinResponse>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetSkins(
         [FromQuery] string? status = "all",
-        [FromQuery] string? search = null)
+        [FromQuery] string? search = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int limit = 50)
     {
-        var allSkins = await _skinRepository.GetAllAsync();
-        IEnumerable<Skin> query = allSkins;
+        var safePage = page < 1 ? 1 : page;
+        var safeLimit = limit < 1 ? 50 : Math.Min(limit, 100);
 
-        if (!string.IsNullOrWhiteSpace(status) &&
-            !string.Equals(status.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        var (skins, totalCount) = await _skinRepository.GetPagedAsync(status, search, safePage, safeLimit);
+
+        if (Response?.Headers != null)
         {
-            var normalizedStatus = status.Trim().ToLowerInvariant();
-            query = query.Where(s => string.Equals(s.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+            Response.Headers["X-Total-Count"] = totalCount.ToString();
+            Response.Headers["X-Page"] = safePage.ToString();
+            Response.Headers["X-Limit"] = safeLimit.ToString();
+            Response.Headers["X-Total-Pages"] = ((int)Math.Ceiling(totalCount / (double)safeLimit)).ToString();
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            var term = search.Trim();
-            query = query.Where(s =>
-                (!string.IsNullOrEmpty(s.Name) && s.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrEmpty(s.ItemKey) && s.ItemKey.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
-                (!string.IsNullOrEmpty(s.Description) && s.Description.Contains(term, StringComparison.OrdinalIgnoreCase)));
-        }
-
-        var response = query
-            .OrderByDescending(s => s.CreatedAt)
-            .Select(MapToSkinResponse)
-            .ToList();
+        var response = skins.Select(MapToSkinResponse).ToList();
 
         return Ok(ApiResponse<List<SkinResponse>>.Ok(response, "Admin skins retrieved successfully."));
     }
@@ -159,6 +175,23 @@ public class AdminStoreController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateSkin([FromBody] CreateSkinRequest request)
     {
+        if (request.Price < MinSkinPriceVnd || request.Price > MaxSkinPriceVnd)
+        {
+            return BadRequest(ApiResponse<object>.Fail(
+                $"Giá skin phải nằm trong khoảng {MinSkinPriceVnd:N0} đến {MaxSkinPriceVnd:N0} VND.",
+                errorCode: AuthErrorCodes.SkinInvalidPrice));
+        }
+
+        var normalizedStatus = string.IsNullOrWhiteSpace(request.Status)
+            ? "active"
+            : request.Status.Trim().ToLowerInvariant();
+        if (!IsValidSkinStatus(normalizedStatus))
+        {
+            return BadRequest(ApiResponse<object>.Fail(
+                "Trạng thái skin chỉ chấp nhận 'active' hoặc 'hidden'.",
+                errorCode: AuthErrorCodes.SkinInvalidStatus));
+        }
+
         var normalizedKey = request.ItemKey.Trim().ToLowerInvariant();
         var existing = await _skinRepository.GetByKeyAsync(normalizedKey);
         if (existing != null)
@@ -172,6 +205,7 @@ public class AdminStoreController : ControllerBase
             return BadRequest(ApiResponse<object>.Fail("Mỗi skin cần từ 1 đến 4 hình ảnh minh họa."));
         }
 
+        var now = DateTime.UtcNow;
         var skin = new Skin
         {
             ItemKey = normalizedKey,
@@ -182,15 +216,19 @@ public class AdminStoreController : ControllerBase
             ImageUrls = normalizedUrls,
             ImageUrl = normalizedUrls[0],
             ImagePlaceholderText = request.ImagePlaceholderText ?? $"[SKIN: {normalizedKey}]",
-            Status = request.Status.ToLowerInvariant(),
+            Status = normalizedStatus,
+            SortOrder = request.SortOrder,
+            Version = 1,
             SalesCount = 0,
             Revenue = 0,
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow
+            CreatedAt = now,
+            UpdatedAt = now
         };
 
         var created = await _skinRepository.CreateAsync(skin);
         InvalidateActiveSkinsCache();
+        InvalidateStoreStatsCache();
+        await WriteAuditLogAsync(AdminAuditActions.CreateSkin, created.Id ?? normalizedKey, details: $"itemKey={normalizedKey}; price={created.Price}; status={created.Status}");
 
         return StatusCode(StatusCodes.Status201Created, ApiResponse<SkinResponse>.Ok(MapToSkinResponse(created), "Skin đã được tạo thành công."));
     }
@@ -201,78 +239,152 @@ public class AdminStoreController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSkin(string id, [FromBody] UpdateSkinRequest request)
     {
+        if (request.Price.HasValue && (request.Price.Value < MinSkinPriceVnd || request.Price.Value > MaxSkinPriceVnd))
+        {
+            return BadRequest(ApiResponse<object>.Fail(
+                $"Giá skin phải nằm trong khoảng {MinSkinPriceVnd:N0} đến {MaxSkinPriceVnd:N0} VND.",
+                errorCode: AuthErrorCodes.SkinInvalidPrice));
+        }
+
+        string? normalizedStatus = null;
+        if (request.Status != null)
+        {
+            normalizedStatus = request.Status.Trim().ToLowerInvariant();
+            if (!IsValidSkinStatus(normalizedStatus))
+            {
+                return BadRequest(ApiResponse<object>.Fail(
+                    "Trạng thái skin chỉ chấp nhận 'active' hoặc 'hidden'.",
+                    errorCode: AuthErrorCodes.SkinInvalidStatus));
+            }
+        }
+
         var skin = await _skinRepository.GetByIdAsync(id);
-        if (skin == null)
+        if (skin == null || string.IsNullOrEmpty(skin.Id))
         {
             return NotFound(ApiResponse<object>.Fail($"Skin với ID '{id}' không tồn tại."));
         }
 
+        List<string>? normalizedUrls = null;
+        string? primaryImageUrl = null;
         if (request.ImageUrls != null || request.ImageUrl != null)
         {
-            var normalizedUrls = NormalizeImageUrls(request.ImageUrls, request.ImageUrl);
+            normalizedUrls = NormalizeImageUrls(request.ImageUrls, request.ImageUrl);
             if (normalizedUrls.Count < 1 || normalizedUrls.Count > 4)
             {
                 return BadRequest(ApiResponse<object>.Fail("Mỗi skin cần từ 1 đến 4 hình ảnh minh họa."));
             }
 
-            skin.ImageUrls = normalizedUrls;
-            skin.ImageUrl = normalizedUrls[0];
+            primaryImageUrl = normalizedUrls[0];
         }
 
-        if (!string.IsNullOrWhiteSpace(request.Name)) skin.Name = request.Name;
-        if (!string.IsNullOrWhiteSpace(request.Category)) skin.Category = request.Category;
-        if (request.Price.HasValue) skin.Price = request.Price.Value;
-        if (!string.IsNullOrWhiteSpace(request.Description)) skin.Description = request.Description;
-        if (request.ImagePlaceholderText != null) skin.ImagePlaceholderText = request.ImagePlaceholderText;
-        if (!string.IsNullOrWhiteSpace(request.Status)) skin.Status = request.Status.ToLowerInvariant();
+        var catalogUpdate = new SkinCatalogUpdate
+        {
+            Name = !string.IsNullOrWhiteSpace(request.Name) ? request.Name : null,
+            Category = !string.IsNullOrWhiteSpace(request.Category) ? request.Category : null,
+            Price = request.Price,
+            Description = !string.IsNullOrWhiteSpace(request.Description) ? request.Description : null,
+            ImageUrls = normalizedUrls,
+            ImageUrl = primaryImageUrl,
+            ImagePlaceholderText = request.ImagePlaceholderText,
+            Status = normalizedStatus,
+            SortOrder = request.SortOrder
+        };
 
-        skin.UpdatedAt = DateTime.UtcNow;
-        await _skinRepository.UpdateAsync(skin);
-        InvalidateActiveSkinsCache();
-
-        return Ok(ApiResponse<SkinResponse>.Ok(MapToSkinResponse(skin), "Skin đã được cập nhật thành công."));
-    }
-
-    [HttpPatch("skins/{id}/status")]
-    [ProducesResponseType(typeof(ApiResponse<SkinResponse>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> ToggleSkinStatus(string id, [FromBody] SkinStatusRequest? request)
-    {
-        var skin = await _skinRepository.GetByIdAsync(id);
-        if (skin == null)
+        // Atomic field-level update + $inc(Version, 1); never overwrites SalesCount or Revenue.
+        var updated = await _skinRepository.UpdateCatalogFieldsAsync(skin.Id, catalogUpdate);
+        if (updated == null)
         {
             return NotFound(ApiResponse<object>.Fail($"Skin với ID '{id}' không tồn tại."));
         }
 
+        InvalidateActiveSkinsCache();
+        InvalidateStoreStatsCache();
+        await WriteAuditLogAsync(AdminAuditActions.UpdateSkin, updated.Id ?? skin.Id, details: $"itemKey={updated.ItemKey}; version={updated.Version}; price={updated.Price}; status={updated.Status}");
+
+        return Ok(ApiResponse<SkinResponse>.Ok(MapToSkinResponse(updated), "Skin đã được cập nhật thành công."));
+    }
+
+    [HttpPatch("skins/{id}/status")]
+    [ProducesResponseType(typeof(ApiResponse<SkinResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ToggleSkinStatus(string id, [FromBody] SkinStatusRequest? request)
+    {
+        var skin = await _skinRepository.GetByIdAsync(id);
+        if (skin == null || string.IsNullOrEmpty(skin.Id))
+        {
+            return NotFound(ApiResponse<object>.Fail($"Skin với ID '{id}' không tồn tại."));
+        }
+
+        string targetStatus;
         if (!string.IsNullOrWhiteSpace(request?.Status))
         {
-            skin.Status = request.Status.ToLowerInvariant();
+            targetStatus = request.Status.Trim().ToLowerInvariant();
+            if (!IsValidSkinStatus(targetStatus))
+            {
+                return BadRequest(ApiResponse<object>.Fail(
+                    "Trạng thái skin chỉ chấp nhận 'active' hoặc 'hidden'.",
+                    errorCode: AuthErrorCodes.SkinInvalidStatus));
+            }
         }
         else
         {
-            skin.Status = skin.Status == "active" ? "hidden" : "active";
+            targetStatus = string.Equals(skin.Status, "active", StringComparison.OrdinalIgnoreCase)
+                ? "hidden"
+                : "active";
         }
 
-        skin.UpdatedAt = DateTime.UtcNow;
-        await _skinRepository.UpdateAsync(skin);
+        var nextVersion = Math.Max(1, skin.Version) + 1;
+        var updatedAt = DateTime.UtcNow;
+        var matched = await _skinRepository.UpdateStatusAsync(skin.Id, targetStatus, updatedAt);
+        if (!matched)
+        {
+            return NotFound(ApiResponse<object>.Fail($"Skin với ID '{id}' không tồn tại."));
+        }
+
+        skin.Status = targetStatus;
+        skin.UpdatedAt = updatedAt;
+        skin.Version = nextVersion;
+
         InvalidateActiveSkinsCache();
+        InvalidateStoreStatsCache();
+        await WriteAuditLogAsync(AdminAuditActions.UpdateSkinStatus, skin.Id, details: $"itemKey={skin.ItemKey}; status={targetStatus}; version={skin.Version}");
 
         return Ok(ApiResponse<SkinResponse>.Ok(MapToSkinResponse(skin), $"Trạng thái Skin đã chuyển sang '{skin.Status}'."));
     }
 
     [HttpDelete("skins/{id}")]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> DeleteSkin(string id)
     {
         var skin = await _skinRepository.GetByIdAsync(id);
-        if (skin == null)
+        if (skin == null || string.IsNullOrEmpty(skin.Id))
         {
             return NotFound(ApiResponse<object>.Fail($"Skin với ID '{id}' không tồn tại."));
         }
 
-        await _skinRepository.DeleteAsync(id);
+        if (string.Equals(skin.ItemKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(ApiResponse<object>.Fail(
+                $"Không thể xóa trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.",
+                errorCode: AuthErrorCodes.SkinDefaultProtected));
+        }
+
+        if (skin.SalesCount > 0)
+        {
+            return Conflict(ApiResponse<object>.Fail(
+                $"Skin '{skin.Name}' ({skin.ItemKey}) đã có {skin.SalesCount} lượt mua. Vui lòng chuyển trạng thái sang 'hidden' thay vì xóa cứng.",
+                errorCode: AuthErrorCodes.SkinHasSales));
+        }
+
+        await _skinRepository.DeleteAsync(skin.Id);
         InvalidateActiveSkinsCache();
+        InvalidateStoreStatsCache();
+        await WriteAuditLogAsync(AdminAuditActions.DeleteSkin, skin.Id, details: $"itemKey={skin.ItemKey}; name={skin.Name}");
+
         return Ok(ApiResponse<object>.Ok(null, $"Đã xóa skin '{skin.Name}' ({skin.ItemKey})."));
     }
 
@@ -280,6 +392,31 @@ public class AdminStoreController : ControllerBase
     {
         _cache?.Remove(SkinsController.ActiveSkinsCacheKey);
     }
+
+    private void InvalidateStoreStatsCache()
+    {
+        _cache?.Remove(AdminStoreStatsCacheKey);
+    }
+
+    private async Task WriteAuditLogAsync(string action, string targetId, string? reason = null, string? details = null)
+    {
+        if (_auditLogRepository == null) return;
+
+        await _auditLogRepository.CreateAsync(new AdminAuditLog
+        {
+            AdminId = User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system",
+            AdminUsername = User?.FindFirstValue(ClaimTypes.Name) ?? "admin",
+            Action = action,
+            TargetUserId = targetId,
+            Reason = reason,
+            Details = details,
+            CreatedAt = DateTime.UtcNow
+        });
+    }
+
+    private static bool IsValidSkinStatus(string status) =>
+        string.Equals(status, "active", StringComparison.Ordinal) ||
+        string.Equals(status, "hidden", StringComparison.Ordinal);
 
     private static List<string> NormalizeImageUrls(List<string>? imageUrls, string? imageUrl)
     {
@@ -298,6 +435,6 @@ public class AdminStoreController : ControllerBase
 
     private static SkinResponse MapToSkinResponse(Skin skin)
     {
-        return SkinsController.MapToSkinResponse(skin, owned: false);
+        return SkinsController.MapToAdminSkinResponse(skin, owned: false);
     }
 }

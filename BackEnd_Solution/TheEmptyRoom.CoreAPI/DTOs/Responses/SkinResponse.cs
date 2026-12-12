@@ -1,5 +1,8 @@
 namespace TheEmptyRoom.CoreAPI.DTOs.Responses;
 
+/// <summary>
+/// Full Admin skin DTO including commercial metrics (SalesCount, Revenue) and metadata (Version, SortOrder, CreatedAt).
+/// </summary>
 public class SkinResponse
 {
     public string Id { get; set; } = string.Empty;
@@ -13,7 +16,10 @@ public class SkinResponse
     public string? ImageUrl { get; set; }
     public List<string> ImageUrls { get; set; } = new();
     public string Status { get; set; } = "active";
+    public int SortOrder { get; set; }
+    public long Version { get; set; } = 1;
     public int SalesCount { get; set; }
     public decimal Revenue { get; set; }
+    public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
 }

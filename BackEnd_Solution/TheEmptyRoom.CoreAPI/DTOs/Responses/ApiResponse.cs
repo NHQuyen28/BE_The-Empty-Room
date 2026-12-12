@@ -11,6 +11,10 @@ public static class AuthErrorCodes
     public const string AlreadyOnline = "ALREADY_ONLINE";
     public const string AdminCannotBanSelf = "ADMIN_CANNOT_BAN_SELF";
     public const string AdminCannotBanAdmin = "ADMIN_CANNOT_BAN_ADMIN";
+    public const string SkinDefaultProtected = "SKIN_DEFAULT_PROTECTED";
+    public const string SkinHasSales = "SKIN_HAS_SALES";
+    public const string SkinInvalidStatus = "SKIN_INVALID_STATUS";
+    public const string SkinInvalidPrice = "SKIN_INVALID_PRICE";
 }
 
 public class ApiResponse<T>

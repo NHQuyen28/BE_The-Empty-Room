@@ -20,4 +20,5 @@ public interface IPaymentRepository
     Task<(List<Payment> Items, long TotalCount)> GetOrdersAsync(int page, int limit, string? search = null, string? status = null);
     Task<List<Payment>> GetRecentPaymentsAsync(int limit);
     Task<List<Payment>> GetAllPaymentsAsync();
+    Task<PaymentAggregateStats> GetStoreStatsAsync();
 }

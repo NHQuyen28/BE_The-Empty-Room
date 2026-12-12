@@ -43,6 +43,12 @@ public class Skin
     [BsonElement("status")]
     public string Status { get; set; } = "active";
 
+    [BsonElement("sortOrder")]
+    public int SortOrder { get; set; } = 0;
+
+    [BsonElement("version")]
+    public long Version { get; set; } = 1;
+
     [BsonElement("salesCount")]
     public int SalesCount { get; set; } = 0;
 
@@ -64,21 +70,29 @@ public class Skin
     public bool IsActiveForPurchase() =>
         string.Equals(Status, "active", StringComparison.OrdinalIgnoreCase);
 
-    public bool HasChangedSince(decimal? expectedPrice, DateTime? expectedUpdatedAt)
+    public bool HasChangedSince(decimal? expectedPrice, long? expectedVersion, DateTime? expectedUpdatedAt = null)
     {
         if (expectedPrice.HasValue && expectedPrice.Value != Price)
             return true;
 
+        if (expectedVersion.HasValue)
+            return expectedVersion.Value != Version;
+
+        // Backward-compatible fallback for older clients that only supply ExpectedUpdatedAt without ExpectedVersion:
+        // compare at millisecond precision (MongoDB BSON DateTime precision) — no 1-second blind window.
         if (expectedUpdatedAt.HasValue)
         {
-            var actualUtc = GetEffectiveUpdatedAtUtc();
-            var expectedUtc = NormalizeToUtc(expectedUpdatedAt.Value);
-            if (Math.Abs((actualUtc - expectedUtc).TotalSeconds) > 1)
+            var actualMs = GetEffectiveUpdatedAtUtc().Ticks / TimeSpan.TicksPerMillisecond;
+            var expectedMs = NormalizeToUtc(expectedUpdatedAt.Value).Ticks / TimeSpan.TicksPerMillisecond;
+            if (actualMs != expectedMs)
                 return true;
         }
 
         return false;
     }
+
+    public bool HasChangedSince(decimal? expectedPrice, DateTime? expectedUpdatedAt) =>
+        HasChangedSince(expectedPrice, expectedVersion: null, expectedUpdatedAt: expectedUpdatedAt);
 
     private static DateTime NormalizeToUtc(DateTime value) => value.Kind switch
     {

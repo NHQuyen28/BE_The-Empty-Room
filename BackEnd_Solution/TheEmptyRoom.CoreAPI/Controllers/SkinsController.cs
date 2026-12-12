@@ -15,7 +15,7 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/paid-items")]
 public class SkinsController : ControllerBase
 {
-    public const string ActiveSkinsCacheKey = "ter_active_skins";
+    public const string ActiveSkinsCacheKey = StoreCacheKeys.ActiveSkins;
     private readonly ISkinRepository _skinRepository;
     private readonly IUserRepository _userRepository;
     private readonly IMemoryCache? _cache;
@@ -32,6 +32,7 @@ public class SkinsController : ControllerBase
 
     [HttpGet]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<List<PublicSkinResponse>>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetActiveSkins()
     {
         List<Skin> skins;
@@ -60,16 +61,18 @@ public class SkinsController : ControllerBase
             }
         }
 
-        var response = skins.Select(skin => MapToSkinResponse(
+        var response = skins.Select(skin => MapToPublicSkinResponse(
             skin,
             ownedKeys.Any(k => string.Equals(k, skin.ItemKey, StringComparison.OrdinalIgnoreCase))
         )).ToList();
 
-        return Ok(ApiResponse<List<SkinResponse>>.Ok(response, "Skins retrieved successfully."));
+        return Ok(ApiResponse<List<PublicSkinResponse>>.Ok(response, "Skins retrieved successfully."));
     }
 
     [HttpGet("{itemKey}")]
     [AllowAnonymous]
+    [ProducesResponseType(typeof(ApiResponse<PublicSkinResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetSkinByKey(string itemKey)
     {
         var skin = await _skinRepository.GetByKeyAsync(itemKey);
@@ -77,6 +80,7 @@ public class SkinsController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"Skin '{itemKey}' not found."));
 
         var isOwned = false;
+        var isAdmin = User.IsInRole("admin") || User.IsInRole("ADMIN");
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (!string.IsNullOrWhiteSpace(userId))
         {
@@ -92,9 +96,15 @@ public class SkinsController : ControllerBase
             }
         }
 
-        var response = MapToSkinResponse(skin, isOwned);
+        // Hide non-active skins from guests and non-admin users who do not own the skin.
+        if (!skin.IsActiveForPurchase() && !isAdmin && !isOwned)
+        {
+            return NotFound(ApiResponse<object>.Fail($"Skin '{itemKey}' not found."));
+        }
 
-        return Ok(ApiResponse<SkinResponse>.Ok(response, "Skin details retrieved."));
+        var response = MapToPublicSkinResponse(skin, isOwned);
+
+        return Ok(ApiResponse<PublicSkinResponse>.Ok(response, "Skin details retrieved."));
     }
 
     [HttpPost("{itemKey}/verify")]
@@ -134,7 +144,7 @@ public class SkinsController : ControllerBase
             }
         }
 
-        if (request != null && skin.HasChangedSince(request.ExpectedPrice, request.ExpectedUpdatedAt))
+        if (request != null && skin.HasChangedSince(request.ExpectedPrice, request.ExpectedVersion, request.ExpectedUpdatedAt))
         {
             return Ok(ApiResponse<VerifySkinForCheckoutResponse>.Ok(new VerifySkinForCheckoutResponse
             {
@@ -150,17 +160,32 @@ public class SkinsController : ControllerBase
         }, "Skin is valid for checkout."));
     }
 
-    internal static SkinResponse MapToSkinResponse(Skin skin, bool owned)
+    internal static PublicSkinResponse MapToPublicSkinResponse(Skin skin, bool owned)
     {
-        var imageUrls = (skin.ImageUrls ?? new List<string>())
-            .Where(u => !string.IsNullOrWhiteSpace(u))
-            .Select(u => u.Trim())
-            .ToList();
+        var imageUrls = NormalizeSkinImages(skin);
 
-        if (imageUrls.Count == 0 && !string.IsNullOrWhiteSpace(skin.ImageUrl))
+        return new PublicSkinResponse
         {
-            imageUrls.Add(skin.ImageUrl.Trim());
-        }
+            Id = skin.Id ?? string.Empty,
+            ItemKey = skin.ItemKey,
+            Name = skin.Name,
+            Category = skin.Category,
+            Price = skin.Price,
+            Description = skin.Description,
+            Owned = owned,
+            ImagePlaceholderText = skin.ImagePlaceholderText ?? $"[3D SKIN: {skin.ItemKey}]",
+            ImageUrl = imageUrls.FirstOrDefault() ?? skin.ImageUrl,
+            ImageUrls = imageUrls,
+            Status = skin.Status,
+            SortOrder = skin.SortOrder,
+            Version = skin.Version,
+            UpdatedAt = skin.UpdatedAt ?? skin.CreatedAt
+        };
+    }
+
+    internal static SkinResponse MapToAdminSkinResponse(Skin skin, bool owned = false)
+    {
+        var imageUrls = NormalizeSkinImages(skin);
 
         return new SkinResponse
         {
@@ -175,9 +200,27 @@ public class SkinsController : ControllerBase
             ImageUrl = imageUrls.FirstOrDefault() ?? skin.ImageUrl,
             ImageUrls = imageUrls,
             Status = skin.Status,
+            SortOrder = skin.SortOrder,
+            Version = skin.Version,
             SalesCount = skin.SalesCount,
             Revenue = skin.Revenue,
+            CreatedAt = skin.CreatedAt,
             UpdatedAt = skin.UpdatedAt ?? skin.CreatedAt
         };
+    }
+
+    private static List<string> NormalizeSkinImages(Skin skin)
+    {
+        var imageUrls = (skin.ImageUrls ?? new List<string>())
+            .Where(u => !string.IsNullOrWhiteSpace(u))
+            .Select(u => u.Trim())
+            .ToList();
+
+        if (imageUrls.Count == 0 && !string.IsNullOrWhiteSpace(skin.ImageUrl))
+        {
+            imageUrls.Add(skin.ImageUrl.Trim());
+        }
+
+        return imageUrls;
     }
 }

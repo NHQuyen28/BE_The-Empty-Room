@@ -49,15 +49,17 @@ public class SkinVerifyAndCheckoutGuardTests
         var client = factory.CreateClient();
         var token = await LoginAndGetTokenAsync(client, "buyer_v1", "Password123!");
 
-        // Verify GET /api/store/skins and GET /api/store/skins/{itemKey} expose UpdatedAt
-        var listResp = await client.GetFromJsonAsync<ApiResponse<List<SkinResponse>>>("/api/store/skins", JsonOpts);
+        // Verify GET /api/store/skins and GET /api/store/skins/{itemKey} expose Version & UpdatedAt
+        var listResp = await client.GetFromJsonAsync<ApiResponse<List<PublicSkinResponse>>>("/api/store/skins", JsonOpts);
         var listedSkin = Assert.Single(listResp!.Data!, s => s.ItemKey == "soldier");
         Assert.NotNull(listedSkin.UpdatedAt);
+        Assert.Equal(1L, listedSkin.Version);
 
-        var detailResp = await client.GetFromJsonAsync<ApiResponse<SkinResponse>>("/api/store/skins/soldier", JsonOpts);
+        var detailResp = await client.GetFromJsonAsync<ApiResponse<PublicSkinResponse>>("/api/store/skins/soldier", JsonOpts);
         Assert.NotNull(detailResp!.Data!.UpdatedAt);
+        Assert.Equal(1L, detailResp.Data.Version);
 
-        // Verify with matching Price and UpdatedAt (even with 500ms jitter within 1s tolerance)
+        // Verify with matching Price and atomic Version
         var verifyHttp = await client.SendAsync(Authorized(
             HttpMethod.Post,
             "/api/store/skins/soldier/verify",
@@ -65,7 +67,7 @@ public class SkinVerifyAndCheckoutGuardTests
             new VerifySkinForCheckoutRequest
             {
                 ExpectedPrice = skin.Price,
-                ExpectedUpdatedAt = listedSkin.UpdatedAt!.Value.AddMilliseconds(500)
+                ExpectedVersion = listedSkin.Version
             }));
 
         Assert.Equal(HttpStatusCode.OK, verifyHttp.StatusCode);
@@ -132,14 +134,14 @@ public class SkinVerifyAndCheckoutGuardTests
         Assert.False(updatedAtBody!.Data!.CanPurchase);
         Assert.Equal(Skin.ChangedOrUnavailableMessage, updatedAtBody.Data.Message);
 
-        // 6. Another user purchasing the same skin (IncrementSalesAsync) must NOT change UpdatedAt or invalidate verify!
+        // 6. Another user purchasing the same skin (IncrementSalesAsync) must NOT change Version/UpdatedAt or invalidate verify!
         await factory.Skins.IncrementSalesAsync(activeSkin.ItemKey, activeSkin.Price);
         var afterOtherSaleRes = await client.PostAsJsonAsync(
             $"/api/store/skins/{activeSkin.ItemKey}/verify",
             new VerifySkinForCheckoutRequest
             {
                 ExpectedPrice = activeSkin.Price,
-                ExpectedUpdatedAt = activeSkin.UpdatedAt
+                ExpectedVersion = activeSkin.Version
             });
         var afterOtherSaleBody = await afterOtherSaleRes.Content.ReadFromJsonAsync<ApiResponse<VerifySkinForCheckoutResponse>>(JsonOpts);
         Assert.True(afterOtherSaleBody!.Data!.CanPurchase);
