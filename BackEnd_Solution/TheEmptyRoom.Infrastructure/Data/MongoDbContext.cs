@@ -48,6 +48,9 @@ public class MongoDbContext
     public IMongoCollection<OtpToken> OtpTokens =>
         _database.GetCollection<OtpToken>(_settings.OtpTokensCollectionName);
 
+    public IMongoCollection<SsoCode> SsoCodes =>
+        _database.GetCollection<SsoCode>(_settings.SsoCodesCollectionName);
+
     public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
@@ -210,6 +213,26 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "OtpTokens index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var ssoCodeIndexKeys = Builders<SsoCode>.IndexKeys.Ascending(s => s.Code);
+            var ssoTtlIndexKeys = Builders<SsoCode>.IndexKeys.Ascending(s => s.ExpiresAt);
+
+            SsoCodes.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<SsoCode>(
+                    ssoCodeIndexKeys,
+                    new CreateIndexOptions { Unique = true, Name = "ux_ssocodes_code" }),
+                new CreateIndexModel<SsoCode>(
+                    ssoTtlIndexKeys,
+                    new CreateIndexOptions { ExpireAfter = TimeSpan.Zero, Name = "ttl_ssocodes_expires_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "SsoCodes index creation skipped or encountered an issue.");
         }
     }
 }

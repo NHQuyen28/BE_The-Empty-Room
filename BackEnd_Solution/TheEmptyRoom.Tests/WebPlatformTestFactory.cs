@@ -5,8 +5,12 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
 using TheEmptyRoom.Infrastructure.Repositories;
@@ -23,6 +27,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
 {
     public InMemoryUserRepository Users { get; } = new();
     public InMemoryOtpTokenRepository OtpTokens { get; } = new();
+    public InMemorySsoCodeRepository SsoCodes { get; } = new();
     public InMemoryPaymentRepository Payments { get; } = new();
     public InMemorySkinRepository Skins { get; } = new();
     public InMemoryNewsRepository News { get; } = new();
@@ -73,6 +78,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<IUserRepository>();
             services.RemoveAll<IOtpTokenRepository>();
+            services.RemoveAll<ISsoCodeRepository>();
             services.RemoveAll<IPaymentRepository>();
             services.RemoveAll<ISkinRepository>();
             services.RemoveAll<INewsRepository>();
@@ -82,12 +88,17 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
 
             services.AddSingleton<IUserRepository>(Users);
             services.AddSingleton<IOtpTokenRepository>(OtpTokens);
+            services.AddSingleton<ISsoCodeRepository>(SsoCodes);
             services.AddSingleton<IPaymentRepository>(Payments);
             services.AddSingleton<ISkinRepository>(Skins);
             services.AddSingleton<INewsRepository>(News);
             services.AddSingleton<IFileStorageService>(FileStorage);
             services.AddSingleton<IMongoTransactionRunner>(TransactionRunner);
-            services.AddTransient<EmailSender>(sp => new NoOpEmailSender(sp.GetRequiredService<IConfiguration>()));
+            services.AddTransient<EmailSender>(sp => new NoOpEmailSender(
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<IOptions<EmailSettings>>(),
+                sp.GetRequiredService<IConfiguration>(),
+                NullLogger<EmailSender>.Instance));
         });
     }
 
@@ -192,7 +203,12 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
 
 public class NoOpEmailSender : EmailSender
 {
-    public NoOpEmailSender(IConfiguration config) : base(config) { }
+    public NoOpEmailSender(
+        IHttpClientFactory httpClientFactory,
+        IOptions<EmailSettings> emailSettings,
+        IConfiguration config,
+        ILogger<EmailSender> logger)
+        : base(httpClientFactory, emailSettings, config, logger) { }
 
     public override Task SendEmailAsync(string toEmail, string subject, string htmlBody) => Task.CompletedTask;
 }
@@ -264,21 +280,25 @@ public class InMemoryUserRepository : IUserRepository
         return Task.CompletedTask;
     }
 
-    public Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null)
+    public Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null)
     {
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
+        var effectiveTtl = onlineTtl ?? TimeSpan.FromSeconds(90);
+        var staleThreshold = lastLogin.Subtract(effectiveTtl);
         lock (u)
         {
             if (platform == LoginPlatform.Game)
             {
-                if (u.IsGameOnline) return Task.FromResult(false);
+                if (u.IsGameOnline && u.GameLastSeenAt.HasValue && u.GameLastSeenAt.Value >= staleThreshold)
+                    return Task.FromResult(false);
                 u.IsGameOnline = true;
                 u.GameLastSeenAt = lastLogin;
                 u.ActiveGameSessionId = sessionId;
             }
             else
             {
-                if (u.IsWebOnline) return Task.FromResult(false);
+                if (u.IsWebOnline && u.WebLastSeenAt.HasValue && u.WebLastSeenAt.Value >= staleThreshold)
+                    return Task.FromResult(false);
                 u.IsWebOnline = true;
                 u.WebLastSeenAt = lastLogin;
                 u.ActiveWebSessionId = sessionId;
@@ -320,17 +340,19 @@ public class InMemoryUserRepository : IUserRepository
             {
                 if (platform == LoginPlatform.Game)
                 {
-                    if (sessionId == null || u.ActiveGameSessionId == sessionId)
+                    if (sessionId == null || (!string.IsNullOrEmpty(u.ActiveGameSessionId) && u.ActiveGameSessionId == sessionId))
                     {
                         u.IsGameOnline = false;
+                        u.GameLastSeenAt = null;
                         u.ActiveGameSessionId = null;
                     }
                 }
                 else
                 {
-                    if (sessionId == null || u.ActiveWebSessionId == sessionId)
+                    if (sessionId == null || (!string.IsNullOrEmpty(u.ActiveWebSessionId) && u.ActiveWebSessionId == sessionId))
                     {
                         u.IsWebOnline = false;
+                        u.WebLastSeenAt = null;
                         u.ActiveWebSessionId = null;
                     }
                 }
@@ -341,9 +363,10 @@ public class InMemoryUserRepository : IUserRepository
 
     public Task<bool> UpdateHeartbeatAsync(string userId, string platform, string? sessionId, DateTime timestamp)
     {
-        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
+        if (string.IsNullOrWhiteSpace(sessionId) || !_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
         lock (u)
         {
+            if (!string.Equals(u.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase)) return Task.FromResult(false);
             if (platform == LoginPlatform.Game)
             {
                 if (!u.IsGameOnline || u.ActiveGameSessionId != sessionId) return Task.FromResult(false);
@@ -358,10 +381,146 @@ public class InMemoryUserRepository : IUserRepository
 
     public Task<bool> IsSessionActiveAsync(string userId, string platform, string sessionId)
     {
+        if (string.IsNullOrWhiteSpace(sessionId) || !_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
+        lock (u)
+        {
+            if (!string.Equals(u.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase)) return Task.FromResult(false);
+            return Task.FromResult(platform == LoginPlatform.Game
+                ? u.IsGameOnline && u.ActiveGameSessionId == sessionId
+                : u.IsWebOnline && u.ActiveWebSessionId == sessionId);
+        }
+    }
+
+    public Task<User?> ActivateUserAsync(
+        string userId,
+        string? platform = null,
+        string? sessionId = null,
+        DateTime? activatedAt = null,
+        string defaultItemKey = DefaultSkins.DefaultCharacterId)
+    {
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
+        lock (u)
+        {
+            u.IsEmailVerified = true;
+            u.Status = "ACTIVE";
+            u.OwnedItemKeys ??= new List<string>();
+            var normalizedKey = defaultItemKey.Trim().ToLowerInvariant();
+            if (!u.OwnedItemKeys.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
+            {
+                u.OwnedItemKeys.Add(normalizedKey);
+            }
+
+            if (!string.IsNullOrWhiteSpace(platform) && !string.IsNullOrWhiteSpace(sessionId))
+            {
+                var now = activatedAt ?? DateTime.UtcNow;
+                u.LastLogin = now;
+                if (LoginPlatform.Normalize(platform) == LoginPlatform.Game)
+                {
+                    u.IsGameOnline = true;
+                    u.GameLastSeenAt = now;
+                    u.ActiveGameSessionId = sessionId;
+                }
+                else
+                {
+                    u.IsWebOnline = true;
+                    u.WebLastSeenAt = now;
+                    u.ActiveWebSessionId = sessionId;
+                }
+            }
+            return Task.FromResult<User?>(u);
+        }
+    }
+
+    public Task<bool> UpdatePasswordAndRevokeSessionsAsync(string userId, string hashedPassword)
+    {
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
-        return Task.FromResult(platform == LoginPlatform.Game
-            ? u.IsGameOnline && u.ActiveGameSessionId == sessionId
-            : u.IsWebOnline && u.ActiveWebSessionId == sessionId);
+        lock (u)
+        {
+            u.Password = hashedPassword;
+            u.IsWebOnline = false;
+            u.IsGameOnline = false;
+            u.WebLastSeenAt = null;
+            u.GameLastSeenAt = null;
+            u.ActiveWebSessionId = null;
+            u.ActiveGameSessionId = null;
+            return Task.FromResult(true);
+        }
+    }
+
+    public Task<User?> UpdateProfileFieldsAsync(string userId, string? displayName, string? bio)
+    {
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
+        lock (u)
+        {
+            if (displayName != null) u.DisplayName = displayName.Trim();
+            if (bio != null) u.Bio = bio.Trim();
+            return Task.FromResult<User?>(u);
+        }
+    }
+
+    public Task<User?> BanUserAndRevokeSessionsAsync(string userId, UserBanInfo banInfo)
+    {
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
+        lock (u)
+        {
+            u.Status = "BANNED";
+            u.BanInfo = banInfo;
+            u.IsWebOnline = false;
+            u.IsGameOnline = false;
+            u.WebLastSeenAt = null;
+            u.GameLastSeenAt = null;
+            u.ActiveWebSessionId = null;
+            u.ActiveGameSessionId = null;
+            return Task.FromResult<User?>(u);
+        }
+    }
+
+    public Task<User?> UnbanUserAsync(string userId)
+    {
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
+        lock (u)
+        {
+            u.Status = "ACTIVE";
+            u.BanInfo = null;
+            return Task.FromResult<User?>(u);
+        }
+    }
+
+    public Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio)
+    {
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult<User?>(null);
+        lock (u)
+        {
+            if (!string.IsNullOrWhiteSpace(role))
+            {
+                var r = role.Trim().ToLowerInvariant();
+                if (r == "admin" || r == "user") u.Role = r;
+            }
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                var s = status.Trim().ToUpperInvariant();
+                if (s == "ACTIVE" || s == "PENDING" || s == "BANNED")
+                {
+                    u.Status = s;
+                    if (s == "BANNED")
+                    {
+                        u.IsWebOnline = false;
+                        u.IsGameOnline = false;
+                        u.WebLastSeenAt = null;
+                        u.GameLastSeenAt = null;
+                        u.ActiveWebSessionId = null;
+                        u.ActiveGameSessionId = null;
+                    }
+                    else
+                    {
+                        u.BanInfo = null;
+                    }
+                }
+            }
+            if (bio != null) u.Bio = bio;
+            if (!string.IsNullOrWhiteSpace(displayName)) u.DisplayName = displayName.Trim();
+            return Task.FromResult<User?>(u);
+        }
     }
 
     public Task DeleteAsync(string id)
@@ -448,6 +607,7 @@ public class InMemoryUserRepository : IUserRepository
 public class InMemoryOtpTokenRepository : IOtpTokenRepository
 {
     private readonly ConcurrentDictionary<string, OtpToken> _store = new();
+    private readonly object _lock = new();
     private static string Key(string userId, string purpose) => $"{userId}:{purpose}";
 
     public Task<OtpToken?> GetAsync(string userId, string purpose) =>
@@ -455,27 +615,118 @@ public class InMemoryOtpTokenRepository : IOtpTokenRepository
 
     public Task UpsertAsync(OtpToken token)
     {
-        _store[Key(token.UserId, token.Purpose)] = token;
+        lock (_lock)
+        {
+            _store[Key(token.UserId, token.Purpose)] = token;
+        }
         return Task.CompletedTask;
     }
 
     public Task IncrementAttemptsAsync(string userId, string purpose)
     {
-        if (_store.TryGetValue(Key(userId, purpose), out var t)) t.Attempts++;
+        lock (_lock)
+        {
+            if (_store.TryGetValue(Key(userId, purpose), out var t)) t.Attempts++;
+        }
         return Task.CompletedTask;
     }
 
     public Task DeleteAsync(string userId, string purpose)
     {
-        _store.TryRemove(Key(userId, purpose), out _);
+        lock (_lock)
+        {
+            _store.TryRemove(Key(userId, purpose), out _);
+        }
         return Task.CompletedTask;
     }
 
     public Task DeleteByUserIdAsync(string userId)
     {
-        foreach (var k in _store.Keys.Where(k => k.StartsWith(userId + ":")).ToList())
-            _store.TryRemove(k, out _);
+        lock (_lock)
+        {
+            foreach (var k in _store.Keys.Where(k => k.StartsWith(userId + ":")).ToList())
+                _store.TryRemove(k, out _);
+        }
         return Task.CompletedTask;
+    }
+
+    public Task<OtpConsumeStatus> ValidateAndConsumeAtomicAsync(
+        string userId,
+        string purpose,
+        string inputCode,
+        DateTime utcNow,
+        int maxAttempts,
+        bool deleteOnSuccess = true)
+    {
+        var trimmed = inputCode?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return Task.FromResult(OtpConsumeStatus.InvalidCode);
+        }
+
+        lock (_lock)
+        {
+            var key = Key(userId, purpose);
+            if (!_store.TryGetValue(key, out var token))
+            {
+                return Task.FromResult(OtpConsumeStatus.NotFoundOrExpired);
+            }
+
+            if (token.Attempts >= maxAttempts)
+            {
+                _store.TryRemove(key, out _);
+                return Task.FromResult(OtpConsumeStatus.LockedOut);
+            }
+
+            if (token.ExpiresAt <= utcNow || string.IsNullOrWhiteSpace(token.Code))
+            {
+                return Task.FromResult(OtpConsumeStatus.NotFoundOrExpired);
+            }
+
+            if (string.Equals(token.Code, trimmed, StringComparison.Ordinal))
+            {
+                if (deleteOnSuccess)
+                {
+                    _store.TryRemove(key, out _);
+                }
+                return Task.FromResult(OtpConsumeStatus.Success);
+            }
+
+            token.Attempts++;
+            if (token.Attempts >= maxAttempts)
+            {
+                _store.TryRemove(key, out _);
+                return Task.FromResult(OtpConsumeStatus.LockedOut);
+            }
+
+            return Task.FromResult(OtpConsumeStatus.InvalidCode);
+        }
+    }
+}
+
+public class InMemorySsoCodeRepository : ISsoCodeRepository
+{
+    private readonly ConcurrentDictionary<string, SsoCode> _store = new();
+    private readonly object _lock = new();
+
+    public Task CreateAsync(SsoCode ssoCode)
+    {
+        ssoCode.Id ??= ObjectId.GenerateNewId().ToString();
+        _store[ssoCode.Code] = ssoCode;
+        return Task.CompletedTask;
+    }
+
+    public Task<SsoCode?> ConsumeAsync(string code, DateTime utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return Task.FromResult<SsoCode?>(null);
+        lock (_lock)
+        {
+            if (_store.TryRemove(code.Trim(), out var item) && item.ExpiresAt > utcNow)
+            {
+                return Task.FromResult<SsoCode?>(item);
+            }
+            return Task.FromResult<SsoCode?>(null);
+        }
     }
 }
 

@@ -56,4 +56,73 @@ public class OtpTokenRepository : IOtpTokenRepository
     {
         await _context.OtpTokens.DeleteManyAsync(t => t.UserId == userId);
     }
+
+    public async Task<OtpConsumeStatus> ValidateAndConsumeAtomicAsync(
+        string userId,
+        string purpose,
+        string inputCode,
+        DateTime utcNow,
+        int maxAttempts,
+        bool deleteOnSuccess = true)
+    {
+        var trimmedCode = inputCode?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmedCode))
+        {
+            return OtpConsumeStatus.InvalidCode;
+        }
+
+        // 1. Atomic match + consume: only succeeds if exact code matches, not expired, and attempts < maxAttempts.
+        var validFilter = Builders<OtpToken>.Filter.And(
+            Builders<OtpToken>.Filter.Eq(t => t.UserId, userId),
+            Builders<OtpToken>.Filter.Eq(t => t.Purpose, purpose),
+            Builders<OtpToken>.Filter.Eq(t => t.Code, trimmedCode),
+            Builders<OtpToken>.Filter.Gt(t => t.ExpiresAt, utcNow),
+            Builders<OtpToken>.Filter.Lt(t => t.Attempts, maxAttempts));
+
+        OtpToken? matched = deleteOnSuccess
+            ? await _context.OtpTokens.FindOneAndDeleteAsync(validFilter)
+            : await _context.OtpTokens.Find(validFilter).FirstOrDefaultAsync();
+
+        if (matched is not null)
+        {
+            return OtpConsumeStatus.Success;
+        }
+
+        // 2. If already locked (attempts >= maxAttempts), delete atomically and report LockedOut.
+        var lockedFilter = Builders<OtpToken>.Filter.And(
+            Builders<OtpToken>.Filter.Eq(t => t.UserId, userId),
+            Builders<OtpToken>.Filter.Eq(t => t.Purpose, purpose),
+            Builders<OtpToken>.Filter.Gte(t => t.Attempts, maxAttempts));
+
+        var lockedDoc = await _context.OtpTokens.FindOneAndDeleteAsync(lockedFilter);
+        if (lockedDoc is not null)
+        {
+            return OtpConsumeStatus.LockedOut;
+        }
+
+        // 3. Atomic attempt increment on active (non-expired) token with wrong code.
+        var activeWrongCodeFilter = Builders<OtpToken>.Filter.And(
+            Builders<OtpToken>.Filter.Eq(t => t.UserId, userId),
+            Builders<OtpToken>.Filter.Eq(t => t.Purpose, purpose),
+            Builders<OtpToken>.Filter.Gt(t => t.ExpiresAt, utcNow),
+            Builders<OtpToken>.Filter.Lt(t => t.Attempts, maxAttempts));
+
+        var incremented = await _context.OtpTokens.FindOneAndUpdateAsync(
+            activeWrongCodeFilter,
+            Builders<OtpToken>.Update.Inc(t => t.Attempts, 1),
+            new FindOneAndUpdateOptions<OtpToken> { ReturnDocument = ReturnDocument.After });
+
+        if (incremented is null)
+        {
+            return OtpConsumeStatus.NotFoundOrExpired;
+        }
+
+        if (incremented.Attempts >= maxAttempts)
+        {
+            await _context.OtpTokens.DeleteOneAsync(t => t.UserId == userId && t.Purpose == purpose);
+            return OtpConsumeStatus.LockedOut;
+        }
+
+        return OtpConsumeStatus.InvalidCode;
+    }
 }

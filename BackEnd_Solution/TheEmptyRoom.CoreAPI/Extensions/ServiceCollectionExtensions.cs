@@ -46,9 +46,24 @@ public static class ServiceCollectionExtensions
         services.Configure<CloudinarySettings>(
             configuration.GetSection(CloudinarySettings.SectionName));
 
+        // Auth & Email Configuration
+        services.Configure<AuthOptions>(
+            configuration.GetSection(AuthOptions.SectionName));
+        services.Configure<EmailSettings>(
+            configuration.GetSection(EmailSettings.SectionName));
+        services.AddHttpClient(EmailSender.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
+
         // Repositories & Services
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IOtpTokenRepository, OtpTokenRepository>();
+        services.AddScoped<ISsoCodeRepository, SsoCodeRepository>();
+        services.AddScoped<IOtpService, OtpService>();
+        services.AddScoped<ISessionService, SessionService>();
+        services.AddScoped<ISsoService, SsoService>();
+        services.AddScoped<IUserProfileService, UserProfileService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IPaymentRepository, PaymentRepository>();
         services.AddScoped<ISkinRepository, SkinRepository>();
@@ -118,11 +133,12 @@ public static class ServiceCollectionExtensions
                         string.IsNullOrWhiteSpace(platform) ||
                         string.IsNullOrWhiteSpace(sessionId))
                     {
+                        context.Fail("SESSION_REVOKED");
                         return;
                     }
 
-                    var userRepo = context.HttpContext.RequestServices.GetRequiredService<IUserRepository>();
-                    var isActive = await userRepo.IsSessionActiveAsync(userId, platform, sessionId);
+                    var sessionService = context.HttpContext.RequestServices.GetRequiredService<ISessionService>();
+                    var isActive = await sessionService.IsSessionActiveAsync(userId, platform, sessionId);
                     if (!isActive)
                     {
                         context.Fail("SESSION_REVOKED");

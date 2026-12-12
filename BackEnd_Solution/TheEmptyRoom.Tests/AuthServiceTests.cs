@@ -1,5 +1,9 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using TheEmptyRoom.Infrastructure.Data;
 using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
 using TheEmptyRoom.Infrastructure.Models;
@@ -15,6 +19,9 @@ public class AuthServiceTests
     private readonly Mock<IOtpTokenRepository> _otpTokenRepoMock;
     private readonly JwtTokenGenerator _jwtTokenGenerator;
     private readonly Mock<EmailSender> _emailSenderMock;
+    private readonly OtpService _otpService;
+    private readonly SessionService _sessionService;
+    private readonly UserProfileService _userProfileService;
     private readonly AuthService _authService;
 
     public AuthServiceTests()
@@ -31,30 +38,45 @@ public class AuthServiceTests
         });
         _jwtTokenGenerator = new JwtTokenGenerator(jwtSettings);
 
-        var configMock = new Mock<Microsoft.Extensions.Configuration.IConfiguration>();
-        _emailSenderMock = new Mock<EmailSender>(configMock.Object);
+        var authOptions = Options.Create(new AuthOptions());
+        var httpClientFactoryMock = new Mock<IHttpClientFactory>();
+        var emailOptions = Options.Create(new EmailSettings());
+        var configMock = new Mock<IConfiguration>();
+        _emailSenderMock = new Mock<EmailSender>(
+            httpClientFactoryMock.Object,
+            emailOptions,
+            configMock.Object,
+            NullLogger<EmailSender>.Instance);
+
+        var envMock = new Mock<IHostEnvironment>();
+        envMock.Setup(e => e.EnvironmentName).Returns(Environments.Production);
+
+        _otpService = new OtpService(_otpTokenRepoMock.Object, authOptions);
+        _sessionService = new SessionService(
+            _userRepoMock.Object,
+            _jwtTokenGenerator,
+            authOptions,
+            NullLogger<SessionService>.Instance);
+        _userProfileService = new UserProfileService(_userRepoMock.Object);
 
         _authService = new AuthService(
             _userRepoMock.Object,
-            _otpTokenRepoMock.Object,
+            _otpService,
+            _sessionService,
             _jwtTokenGenerator,
-            _emailSenderMock.Object);
+            _emailSenderMock.Object,
+            NullLogger<AuthService>.Instance,
+            envMock.Object);
     }
 
     [Fact]
     public async Task RegisterAsync_SetsCorrectDefaultFields()
     {
-        // Arrange
         _userRepoMock.Setup(r => r.ExistsByUsernameAsync("survivor_test")).ReturnsAsync(false);
         _userRepoMock.Setup(r => r.ExistsByEmailAsync("test@emptyroom.com")).ReturnsAsync(false);
 
-        User? capturedUser = null;
         _userRepoMock.Setup(r => r.CreateAsync(It.IsAny<User>()))
-            .Callback<User>(u =>
-            {
-                u.Id = "new_user_id";
-                capturedUser = u;
-            })
+            .Callback<User>(u => u.Id = "new_user_id")
             .ReturnsAsync((User u) => u);
 
         OtpToken? capturedOtp = null;
@@ -65,10 +87,8 @@ public class AuthServiceTests
         _emailSenderMock.Setup(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
             .Returns(Task.CompletedTask);
 
-        // Act
         var result = await _authService.RegisterAsync("survivor_test", "test@emptyroom.com", "Password123!");
 
-        // Assert
         Assert.NotNull(result);
         Assert.Equal("survivor_test", result.Username);
         Assert.Equal("test@emptyroom.com", result.Email);
@@ -87,10 +107,8 @@ public class AuthServiceTests
     [Fact]
     public async Task RegisterAsync_WhenUsernameAlreadyExists_ThrowsInvalidOperationException()
     {
-        // Arrange
         _userRepoMock.Setup(r => r.ExistsByUsernameAsync("existing_user")).ReturnsAsync(true);
 
-        // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _authService.RegisterAsync("  existing_user  ", "new@emptyroom.com", "Password123!"));
 
@@ -102,11 +120,9 @@ public class AuthServiceTests
     [Fact]
     public async Task RegisterAsync_WhenEmailAlreadyExists_ThrowsInvalidOperationException()
     {
-        // Arrange
         _userRepoMock.Setup(r => r.ExistsByUsernameAsync("new_user")).ReturnsAsync(false);
         _userRepoMock.Setup(r => r.ExistsByEmailAsync("taken@emptyroom.com")).ReturnsAsync(true);
 
-        // Act & Assert
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             _authService.RegisterAsync("new_user", "  TAKEN@EmptyRoom.com  ", "Password123!"));
 
@@ -117,7 +133,6 @@ public class AuthServiceTests
     [Fact]
     public async Task LoginAsync_WhenUserIsBanned_ThrowsUserBannedException()
     {
-        // Arrange
         var bannedUser = new User
         {
             Id = "user123",
@@ -138,7 +153,6 @@ public class AuthServiceTests
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("banned_user")).ReturnsAsync(bannedUser);
 
-        // Act & Assert
         var ex = await Assert.ThrowsAsync<UserBannedException>(() =>
             _authService.LoginAsync("banned_user", "Password123!"));
 
@@ -150,7 +164,6 @@ public class AuthServiceTests
     [Fact]
     public async Task LoginAsync_WhenValid_UpdatesLastLoginAndReturnsToken()
     {
-        // Arrange
         var activeUser = new User
         {
             Id = "user123",
@@ -163,25 +176,22 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>())).ReturnsAsync(true);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(true);
 
-        // Act
         var (user, token) = await _authService.LoginAsync("valid_user", "Password123!");
 
-        // Assert
         Assert.NotNull(user);
         Assert.False(string.IsNullOrWhiteSpace(token));
         Assert.NotNull(user.LastLogin);
         Assert.True(user.IsWebOnline);
         Assert.False(user.IsGameOnline);
         Assert.False(string.IsNullOrWhiteSpace(user.ActiveWebSessionId));
-        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>()), Times.Once);
+        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>()), Times.Once);
     }
 
     [Fact]
     public async Task LoginAsync_WhenWebOnline_CanStillLoginOnGame()
     {
-        // Arrange
         var activeUser = new User
         {
             Id = "user123",
@@ -196,24 +206,21 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>())).ReturnsAsync(true);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(true);
 
-        // Act
         var (user, token) = await _authService.LoginAsync("valid_user", "Password123!", "game");
 
-        // Assert
         Assert.NotNull(user);
         Assert.False(string.IsNullOrWhiteSpace(token));
         Assert.True(user.IsWebOnline);
         Assert.True(user.IsGameOnline);
         Assert.False(string.IsNullOrWhiteSpace(user.ActiveGameSessionId));
-        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>()), Times.Once);
+        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>()), Times.Once);
     }
 
     [Fact]
     public async Task LoginAsync_WhenAlreadyOnlineOnSamePlatform_ThrowsAccountAlreadyOnlineException()
     {
-        // Arrange
         var activeUser = new User
         {
             Id = "user123",
@@ -227,9 +234,8 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>())).ReturnsAsync(false);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(false);
 
-        // Act & Assert
         var ex = await Assert.ThrowsAsync<AccountAlreadyOnlineException>(() =>
             _authService.LoginAsync("valid_user", "Password123!", "web"));
 
@@ -239,7 +245,6 @@ public class AuthServiceTests
     [Fact]
     public async Task LoginAsync_WhenAlreadyOnlineOnGame_ThrowsAccountAlreadyOnlineException()
     {
-        // Arrange
         var activeUser = new User
         {
             Id = "user123",
@@ -253,9 +258,8 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>())).ReturnsAsync(false);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(false);
 
-        // Act & Assert
         var ex = await Assert.ThrowsAsync<AccountAlreadyOnlineException>(() =>
             _authService.LoginAsync("valid_user", "Password123!", "game"));
 
@@ -272,20 +276,16 @@ public class AuthServiceTests
     [Fact]
     public async Task LogoutAsync_ClearsOnlineFlagForPlatform()
     {
-        // Arrange
         _userRepoMock.Setup(r => r.SetOfflineAsync("user123", LoginPlatform.Game, "sess-1")).Returns(Task.CompletedTask);
 
-        // Act
-        await _authService.LogoutAsync("user123", "GAME", "sess-1");
+        await _sessionService.LogoutAsync("user123", "GAME", "sess-1");
 
-        // Assert
         _userRepoMock.Verify(r => r.SetOfflineAsync("user123", LoginPlatform.Game, "sess-1"), Times.Once);
     }
 
     [Fact]
-    public async Task ProcessVerifyOtp_WhenPurposeIsRegister_ActivatesUserAndReturnsToken()
+    public async Task ProcessVerifyOtp_WhenPurposeIsRegister_ActivatesUserAtomicallyAndReturnsToken()
     {
-        // Arrange
         var user = new User
         {
             Id = "user_reg",
@@ -295,36 +295,37 @@ public class AuthServiceTests
             IsEmailVerified = false
         };
 
-        var otpToken = new OtpToken
-        {
-            UserId = "user_reg",
-            Purpose = OtpPurpose.EmailVerification,
-            Code = "123456",
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        };
-
         _userRepoMock.Setup(r => r.GetByEmailAsync("new_player@test.com")).ReturnsAsync(user);
-        _otpTokenRepoMock.Setup(r => r.GetAsync("user_reg", OtpPurpose.EmailVerification)).ReturnsAsync(otpToken);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
-        _otpTokenRepoMock.Setup(r => r.DeleteAsync("user_reg", OtpPurpose.EmailVerification)).Returns(Task.CompletedTask);
+        _otpTokenRepoMock.Setup(r => r.ValidateAndConsumeAtomicAsync(
+                "user_reg", OtpPurpose.EmailVerification, "123456", It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.Success);
+        _userRepoMock.Setup(r => r.ActivateUserAsync(
+                "user_reg", LoginPlatform.Web, It.IsAny<string?>(), It.IsAny<DateTime?>(), DefaultSkins.DefaultCharacterId))
+            .ReturnsAsync((string id, string? plat, string? sid, DateTime? ts, string key) =>
+            {
+                user.IsEmailVerified = true;
+                user.Status = "ACTIVE";
+                user.IsWebOnline = true;
+                user.ActiveWebSessionId = sid;
+                return user;
+            });
 
-        // Act
         var (verifiedUser, token, resetToken) = await _authService.ProcessVerifyOtpAsync(
             "new_player@test.com", "123456", "register");
 
-        // Assert
         Assert.NotNull(verifiedUser);
         Assert.True(verifiedUser.IsEmailVerified);
         Assert.Equal("ACTIVE", verifiedUser.Status);
         Assert.False(string.IsNullOrEmpty(token));
         Assert.Null(resetToken);
-        _otpTokenRepoMock.Verify(r => r.DeleteAsync("user_reg", OtpPurpose.EmailVerification), Times.Once);
+        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+        _userRepoMock.Verify(r => r.ActivateUserAsync(
+            "user_reg", LoginPlatform.Web, It.IsAny<string?>(), It.IsAny<DateTime?>(), DefaultSkins.DefaultCharacterId), Times.Once);
     }
 
     [Fact]
     public async Task ProcessVerifyOtp_WhenPurposeIsResetPassword_IssuesResetToken()
     {
-        // Arrange
         var user = new User
         {
             Id = "user_reset",
@@ -334,39 +335,28 @@ public class AuthServiceTests
             IsEmailVerified = true
         };
 
-        var otpToken = new OtpToken
-        {
-            UserId = "user_reset",
-            Purpose = OtpPurpose.ResetPassword,
-            Code = "654321",
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        };
-
         OtpToken? savedResetToken = null;
         _userRepoMock.Setup(r => r.GetByEmailAsync("forgot@test.com")).ReturnsAsync(user);
-        _otpTokenRepoMock.Setup(r => r.GetAsync("user_reset", OtpPurpose.ResetPassword)).ReturnsAsync(otpToken);
-        _otpTokenRepoMock.Setup(r => r.DeleteAsync("user_reset", OtpPurpose.ResetPassword)).Returns(Task.CompletedTask);
+        _otpTokenRepoMock.Setup(r => r.ValidateAndConsumeAtomicAsync(
+                "user_reset", OtpPurpose.ResetPassword, "654321", It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.Success);
         _otpTokenRepoMock.Setup(r => r.UpsertAsync(It.Is<OtpToken>(t => t.Purpose == OtpPurpose.PasswordResetToken)))
             .Callback<OtpToken>(t => savedResetToken = t)
             .Returns(Task.CompletedTask);
 
-        // Act
         var (verifiedUser, token, resetToken) = await _authService.ProcessVerifyOtpAsync(
             "forgot@test.com", "654321", "reset_password");
 
-        // Assert
         Assert.Null(verifiedUser);
         Assert.Null(token);
         Assert.False(string.IsNullOrWhiteSpace(resetToken));
         Assert.NotNull(savedResetToken);
         Assert.Equal(resetToken, savedResetToken.Code);
-        _otpTokenRepoMock.Verify(r => r.DeleteAsync("user_reset", OtpPurpose.ResetPassword), Times.Once);
     }
 
     [Fact]
-    public async Task ResetPasswordAsync_WithValidResetToken_UpdatesPassword()
+    public async Task ResetPasswordAsync_WithValidResetToken_UpdatesPasswordAtomicallyAndRevokesSessions()
     {
-        // Arrange
         var validToken = "valid_secret_reset_token_64chars";
         var user = new User
         {
@@ -376,55 +366,48 @@ public class AuthServiceTests
             Password = PasswordHasher.HashPassword("OldPassword123!")
         };
 
-        var resetTokenDoc = new OtpToken
-        {
-            UserId = "user_reset",
-            Purpose = OtpPurpose.PasswordResetToken,
-            Code = validToken,
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        };
-
+        string? capturedHash = null;
         _userRepoMock.Setup(r => r.GetByEmailAsync("player@test.com")).ReturnsAsync(user);
-        _otpTokenRepoMock.Setup(r => r.GetAsync("user_reset", OtpPurpose.PasswordResetToken)).ReturnsAsync(resetTokenDoc);
-        _otpTokenRepoMock.Setup(r => r.GetAsync("user_reset", OtpPurpose.ResetPassword)).ReturnsAsync((OtpToken?)null);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _otpTokenRepoMock.Setup(r => r.ValidateAndConsumeAtomicAsync(
+                "user_reset", OtpPurpose.PasswordResetToken, validToken, It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.Success);
+        _userRepoMock.Setup(r => r.UpdatePasswordAndRevokeSessionsAsync("user_reset", It.IsAny<string>()))
+            .Callback<string, string>((_, hash) => capturedHash = hash)
+            .ReturnsAsync(true);
 
-        // Act
         await _authService.ResetPasswordAsync("player@test.com", validToken, "NewSecurePassword456!");
 
-        // Assert
-        Assert.True(PasswordHasher.VerifyPassword("NewSecurePassword456!", user.Password));
-        _otpTokenRepoMock.Verify(r => r.DeleteAsync("user_reset", OtpPurpose.PasswordResetToken), Times.Once);
+        Assert.NotNull(capturedHash);
+        Assert.True(PasswordHasher.VerifyPassword("NewSecurePassword456!", capturedHash));
+        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+        _userRepoMock.Verify(r => r.UpdatePasswordAndRevokeSessionsAsync("user_reset", It.IsAny<string>()), Times.Once);
         _otpTokenRepoMock.Verify(r => r.DeleteAsync("user_reset", OtpPurpose.ResetPassword), Times.Once);
     }
 
     [Fact]
-    public async Task UpdateProfileAsync_UpdatesDisplayNameAndBio()
+    public async Task UpdateProfileAsync_UpdatesDisplayNameAndBioAtomically()
     {
-        // Arrange
         var user = new User
         {
             Id = "user1",
             Username = "agent_x",
-            DisplayName = "Agent X",
-            Bio = "Old bio"
+            DisplayName = "Special Agent X",
+            Bio = "Anomaly Level 0 Specialist"
         };
 
-        _userRepoMock.Setup(r => r.GetByIdAsync("user1")).ReturnsAsync(user);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _userRepoMock.Setup(r => r.UpdateProfileFieldsAsync("user1", "Special Agent X", "Anomaly Level 0 Specialist"))
+            .ReturnsAsync(user);
 
-        // Act
-        var updated = await _authService.UpdateProfileAsync("user1", "Special Agent X", "Anomaly Level 0 Specialist");
+        var updated = await _userProfileService.UpdateProfileAsync("user1", "Special Agent X", "Anomaly Level 0 Specialist");
 
-        // Assert
         Assert.Equal("Special Agent X", updated.DisplayName);
         Assert.Equal("Anomaly Level 0 Specialist", updated.Bio);
+        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
     }
 
     [Fact]
-    public async Task ChangePasswordAsync_ValidatesCurrentPasswordAndChangesIt()
+    public async Task ChangePasswordAsync_ValidatesCurrentPasswordAndRevokesSessions()
     {
-        // Arrange
         var user = new User
         {
             Id = "user1",
@@ -433,12 +416,12 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByIdAsync("user1")).ReturnsAsync(user);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _userRepoMock.Setup(r => r.UpdatePasswordAndRevokeSessionsAsync("user1", It.IsAny<string>())).ReturnsAsync(true);
 
-        // Act
-        await _authService.ChangePasswordAsync("user1", "CurrentPass123!", "BrandNewPass789!");
+        await _userProfileService.ChangePasswordAsync("user1", "CurrentPass123!", "BrandNewPass789!");
 
-        // Assert
         Assert.True(PasswordHasher.VerifyPassword("BrandNewPass789!", user.Password));
+        _userRepoMock.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+        _userRepoMock.Verify(r => r.UpdatePasswordAndRevokeSessionsAsync("user1", It.IsAny<string>()), Times.Once);
     }
 }

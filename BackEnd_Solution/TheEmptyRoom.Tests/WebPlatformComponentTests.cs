@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -41,7 +42,7 @@ public class WebPlatformComponentTests
         return new ControllerContext { HttpContext = new DefaultHttpContext { User = principal } };
     }
 
-    private static (AuthService Service, Mock<IUserRepository> UserRepo, Mock<IOtpTokenRepository> OtpRepo, Mock<EmailSender> EmailSender) CreateAuthService()
+    private static (AuthService Service, UserProfileService ProfileService, Mock<IUserRepository> UserRepo, Mock<IOtpTokenRepository> OtpRepo, Mock<EmailSender> EmailSender) CreateAuthService()
     {
         var userRepo = new Mock<IUserRepository>();
         var otpRepo = new Mock<IOtpTokenRepository>();
@@ -52,12 +53,23 @@ public class WebPlatformComponentTests
             Audience = "TestAudience",
             ExpiryInDays = 7
         }));
+        var authOptions = Options.Create(new AuthOptions());
+        var httpClientFactory = new Mock<IHttpClientFactory>();
+        var emailOptions = Options.Create(new EmailSettings());
         var config = new Mock<IConfiguration>();
-        var emailSender = new Mock<EmailSender>(config.Object);
+        var emailSender = new Mock<EmailSender>(httpClientFactory.Object, emailOptions, config.Object, NullLogger<EmailSender>.Instance);
         emailSender.Setup(e => e.SendEmailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()))
             .Returns(Task.CompletedTask);
 
-        return (new AuthService(userRepo.Object, otpRepo.Object, jwt, emailSender.Object), userRepo, otpRepo, emailSender);
+        var env = new Mock<IHostEnvironment>();
+        env.Setup(e => e.EnvironmentName).Returns(Environments.Production);
+
+        var otpService = new OtpService(otpRepo.Object, authOptions);
+        var sessionService = new SessionService(userRepo.Object, jwt, authOptions, NullLogger<SessionService>.Instance);
+        var profileService = new UserProfileService(userRepo.Object);
+        var authService = new AuthService(userRepo.Object, otpService, sessionService, jwt, emailSender.Object, NullLogger<AuthService>.Instance, env.Object);
+
+        return (authService, profileService, userRepo, otpRepo, emailSender);
     }
 
     private static IFormFile CreateFormFile(string fileName, long length)
@@ -165,7 +177,7 @@ public class WebPlatformComponentTests
     [Trait("Level", "Component")]
     public async Task TC137_Normal_RegisterVerifyOtpAndCrossPlatformLogin_Succeeds()
     {
-        var (service, userRepo, otpRepo, _) = CreateAuthService();
+        var (service, _, userRepo, otpRepo, _) = CreateAuthService();
         userRepo.Setup(r => r.ExistsByUsernameAsync("web_player")).ReturnsAsync(false);
         userRepo.Setup(r => r.ExistsByEmailAsync("web@ter.com")).ReturnsAsync(false);
         userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User u) => { u.Id = "u100"; return u; });
@@ -177,16 +189,17 @@ public class WebPlatformComponentTests
         Assert.True(PasswordHasher.VerifyPassword("Pass123!", created.Password));
 
         userRepo.Setup(r => r.GetByEmailAsync("web@ter.com")).ReturnsAsync(created);
-        otpRepo.Setup(r => r.GetAsync("u100", OtpPurpose.EmailVerification)).ReturnsAsync(new OtpToken
-        {
-            UserId = "u100",
-            Purpose = OtpPurpose.EmailVerification,
-            Code = "123456",
-            Attempts = 0,
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        });
-        userRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
-        otpRepo.Setup(r => r.DeleteAsync("u100", OtpPurpose.EmailVerification)).Returns(Task.CompletedTask);
+        otpRepo.Setup(r => r.ValidateAndConsumeAtomicAsync("u100", OtpPurpose.EmailVerification, "123456", It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.Success);
+        userRepo.Setup(r => r.ActivateUserAsync("u100", LoginPlatform.Web, It.IsAny<string?>(), It.IsAny<DateTime?>(), DefaultSkins.DefaultCharacterId))
+            .ReturnsAsync((string _, string? _, string? sid, DateTime? _, string _) =>
+            {
+                created.IsEmailVerified = true;
+                created.Status = "ACTIVE";
+                created.IsWebOnline = true;
+                created.ActiveWebSessionId = sid;
+                return created;
+            });
 
         var (verifiedUser, token, _) = await service.ProcessVerifyOtpAsync("web@ter.com", "123456", "register", "web");
         Assert.NotNull(verifiedUser);
@@ -201,25 +214,17 @@ public class WebPlatformComponentTests
     [Trait("Level", "Component")]
     public async Task TC138_Boundary_OtpMaxAttemptsCooldownAndExpiration_EnforcedStrictly()
     {
-        var (service, userRepo, otpRepo, _) = CreateAuthService();
+        var (service, _, userRepo, otpRepo, _) = CreateAuthService();
         var user = new User { Id = "u_otp", Username = "otp_user", Email = "otp@ter.com", IsEmailVerified = true, Status = "ACTIVE" };
         userRepo.Setup(r => r.GetByEmailAsync("otp@ter.com")).ReturnsAsync(user);
 
-        // 1. 5th failed attempt (Attempts == 5) deletes and locks OTP
-        otpRepo.Setup(r => r.GetAsync("u_otp", OtpPurpose.EmailVerification)).ReturnsAsync(new OtpToken
-        {
-            UserId = "u_otp",
-            Purpose = OtpPurpose.EmailVerification,
-            Code = "999999",
-            Attempts = 5,
-            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
-        });
-        otpRepo.Setup(r => r.DeleteAsync("u_otp", OtpPurpose.EmailVerification)).Returns(Task.CompletedTask);
+        // 1. 5th failed attempt (LockedOut) rejects and locks OTP atomically
+        otpRepo.Setup(r => r.ValidateAndConsumeAtomicAsync("u_otp", OtpPurpose.EmailVerification, "999999", It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.LockedOut);
 
         var lockEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.ProcessVerifyOtpAsync("otp@ter.com", "999999", "register"));
         Assert.Contains("Too many failed attempts", lockEx.Message);
-        otpRepo.Verify(r => r.DeleteAsync("u_otp", OtpPurpose.EmailVerification), Times.Once);
 
         // 2. Resend cooldown (< 60s rejected, >= 60s allowed)
         otpRepo.Setup(r => r.GetAsync("u_otp", OtpPurpose.ResetPassword)).ReturnsAsync(new OtpToken
@@ -246,15 +251,9 @@ public class WebPlatformComponentTests
         await service.GenerateAndSendOtpAsync("otp@ter.com");
         otpRepo.Verify(r => r.UpsertAsync(It.Is<OtpToken>(t => t.Purpose == OtpPurpose.ResetPassword)), Times.Once);
 
-        // 3. Expired OTP rejected
-        otpRepo.Setup(r => r.GetAsync("u_otp", OtpPurpose.ResetPassword)).ReturnsAsync(new OtpToken
-        {
-            UserId = "u_otp",
-            Purpose = OtpPurpose.ResetPassword,
-            Code = "222222",
-            Attempts = 0,
-            ExpiresAt = DateTime.UtcNow.AddSeconds(-1)
-        });
+        // 3. Expired OTP rejected atomically
+        otpRepo.Setup(r => r.ValidateAndConsumeAtomicAsync("u_otp", OtpPurpose.ResetPassword, "222222", It.IsAny<DateTime>(), 5, true))
+            .ReturnsAsync(OtpConsumeStatus.NotFoundOrExpired);
         var expEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.ProcessVerifyOtpAsync("otp@ter.com", "222222", "reset_password"));
         Assert.Contains("expired", expEx.Message, StringComparison.OrdinalIgnoreCase);
@@ -266,7 +265,7 @@ public class WebPlatformComponentTests
     [Trait("Level", "Component")]
     public async Task TC139_Abnormal_Login_InvalidPlatformWrongPasswordAndBannedUser_ThrowsExpectedExceptions()
     {
-        var (service, userRepo, _, _) = CreateAuthService();
+        var (service, _, userRepo, _, _) = CreateAuthService();
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.LoginAsync("any", "Pass123!", "mobile"));
@@ -308,7 +307,7 @@ public class WebPlatformComponentTests
     [Trait("Level", "Component")]
     public async Task TC144_Normal_UpdateProfileAndChangePassword_UpdatesFieldsAndRehashes()
     {
-        var (service, userRepo, _, _) = CreateAuthService();
+        var (_, profileService, userRepo, _, _) = CreateAuthService();
         var user = new User
         {
             Id = "u_prof",
@@ -318,13 +317,15 @@ public class WebPlatformComponentTests
             Password = PasswordHasher.HashPassword("OldPass123!")
         };
         userRepo.Setup(r => r.GetByIdAsync("u_prof")).ReturnsAsync(user);
-        userRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        userRepo.Setup(r => r.UpdateProfileFieldsAsync("u_prof", "New Name", "New Bio"))
+            .ReturnsAsync(() => { user.DisplayName = "New Name"; user.Bio = "New Bio"; return user; });
+        userRepo.Setup(r => r.UpdatePasswordAndRevokeSessionsAsync("u_prof", It.IsAny<string>())).ReturnsAsync(true);
 
-        var updated = await service.UpdateProfileAsync("u_prof", "New Name", "New Bio");
+        var updated = await profileService.UpdateProfileAsync("u_prof", "New Name", "New Bio");
         Assert.Equal("New Name", updated.DisplayName);
         Assert.Equal("New Bio", updated.Bio);
 
-        await service.ChangePasswordAsync("u_prof", "OldPass123!", "NewPass456!");
+        await profileService.ChangePasswordAsync("u_prof", "OldPass123!", "NewPass456!");
         Assert.True(PasswordHasher.VerifyPassword("NewPass456!", user.Password));
     }
 
@@ -335,10 +336,10 @@ public class WebPlatformComponentTests
     public async Task TC145_Boundary_UsersPaginationClampingAndDefaultSkinIdempotency()
     {
         var userRepo = new Mock<IUserRepository>();
-        var authService = new Mock<IAuthService>();
+        var profileService = new Mock<IUserProfileService>();
         userRepo.Setup(r => r.GetAllAsync(It.IsAny<int>(), It.IsAny<int>())).ReturnsAsync(new List<User>());
 
-        var controller = new UsersController(userRepo.Object, authService.Object)
+        var controller = new UsersController(userRepo.Object, profileService.Object)
         {
             ControllerContext = CreateControllerContext("6a85ed0bfe74d50891c427be")
         };
@@ -350,8 +351,7 @@ public class WebPlatformComponentTests
         userRepo.Verify(r => r.GetAllAsync(1, 100), Times.Once);
 
         var me = new User { Id = "6a85ed0bfe74d50891c427be", Username = "me", OwnedItemKeys = new List<string> { "kane" } };
-        userRepo.Setup(r => r.GetByIdAsync("6a85ed0bfe74d50891c427be")).ReturnsAsync(me);
-        userRepo.Setup(r => r.EnsureUserHasDefaultSkinAsync(me, DefaultSkins.DefaultCharacterId)).ReturnsAsync(false);
+        profileService.Setup(s => s.GetProfileAsync("6a85ed0bfe74d50891c427be")).ReturnsAsync(me);
 
         var meRes = Assert.IsType<OkObjectResult>(await controller.GetCurrentUser());
         var meResp = Assert.IsType<ApiResponse<UserResponse>>(meRes.Value);
@@ -364,19 +364,19 @@ public class WebPlatformComponentTests
     [Trait("Level", "Component")]
     public async Task TC146_Abnormal_ChangePasswordWithWrongCurrentOrMissingUser_ThrowsAndPreservesHash()
     {
-        var (service, userRepo, _, _) = CreateAuthService();
+        var (_, profileService, userRepo, _, _) = CreateAuthService();
         var originalHash = PasswordHasher.HashPassword("CorrectPass123!");
         var user = new User { Id = "u_chg", Username = "chg_user", Password = originalHash };
         userRepo.Setup(r => r.GetByIdAsync("u_chg")).ReturnsAsync(user);
         userRepo.Setup(r => r.GetByIdAsync("missing")).ReturnsAsync((User?)null);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ChangePasswordAsync("u_chg", "WrongCurrent!", "NewPass456!"));
+            profileService.ChangePasswordAsync("u_chg", "WrongCurrent!", "NewPass456!"));
         Assert.Equal(originalHash, user.Password);
-        userRepo.Verify(r => r.UpdateAsync(It.IsAny<User>()), Times.Never);
+        userRepo.Verify(r => r.UpdatePasswordAndRevokeSessionsAsync(It.IsAny<string>(), It.IsAny<string>()), Times.Never);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ChangePasswordAsync("missing", "Any!", "NewPass456!"));
+            profileService.ChangePasswordAsync("missing", "Any!", "NewPass456!"));
     }
 
     #endregion
@@ -578,7 +578,15 @@ public class WebPlatformComponentTests
 
         var user = new User { Id = "u1", Username = "p1", Status = "ACTIVE" };
         userRepo.Setup(r => r.GetByIdAsync("u1")).ReturnsAsync(user);
-        userRepo.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        userRepo.Setup(r => r.BanUserAndRevokeSessionsAsync("u1", It.IsAny<UserBanInfo>()))
+            .ReturnsAsync((string _, UserBanInfo info) =>
+            {
+                user.Status = "BANNED";
+                user.BanInfo = info;
+                user.IsWebOnline = false;
+                user.IsGameOnline = false;
+                return user;
+            });
 
         var usersCtrl = new AdminUsersController(userRepo.Object, payRepo.Object);
         var ban7d = Assert.IsType<OkObjectResult>(await usersCtrl.BanUser("u1", new BanUserRequest { Reason = "Spam", Duration = "7d" }));

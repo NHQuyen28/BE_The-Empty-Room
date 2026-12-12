@@ -1,21 +1,31 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using TheEmptyRoom.Infrastructure.Data;
 
 namespace TheEmptyRoom.Infrastructure.Ultilities;
 
 public class EmailSender
 {
-    private static readonly HttpClient _httpClient = new HttpClient
-    {
-        Timeout = TimeSpan.FromSeconds(15)
-    };
+    public const string HttpClientName = "EmailSenderClient";
 
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly EmailSettings _emailSettings;
     private readonly IConfiguration _configuration;
+    private readonly ILogger<EmailSender> _logger;
 
-    public EmailSender(IConfiguration configuration)
+    public EmailSender(
+        IHttpClientFactory httpClientFactory,
+        IOptions<EmailSettings> emailSettings,
+        IConfiguration configuration,
+        ILogger<EmailSender> logger)
     {
+        _httpClientFactory = httpClientFactory;
+        _emailSettings = emailSettings.Value;
         _configuration = configuration;
+        _logger = logger;
     }
 
     private static string? CleanConfigValue(string? value)
@@ -26,36 +36,40 @@ public class EmailSender
 
     public virtual async Task SendEmailAsync(string toEmail, string subject, string body)
     {
-        var senderName = CleanConfigValue(_configuration["EmailSettings:SenderName"])
+        var senderName = CleanConfigValue(_emailSettings.SenderName)
+            ?? CleanConfigValue(_configuration["EmailSettings:SenderName"])
             ?? "The Empty Room Security";
 
-        var googleScriptUrl = CleanConfigValue(_configuration["EmailSettings:GoogleScriptUrl"])
+        var googleScriptUrl = CleanConfigValue(_emailSettings.GoogleScriptUrl)
+            ?? CleanConfigValue(_configuration["EmailSettings:GoogleScriptUrl"])
             ?? CleanConfigValue(_configuration["GOOGLE_SCRIPT_EMAIL_URL"])
             ?? CleanConfigValue(Environment.GetEnvironmentVariable("EmailSettings__GoogleScriptUrl"))
             ?? CleanConfigValue(Environment.GetEnvironmentVariable("GOOGLE_SCRIPT_EMAIL_URL"));
 
-        var googleScriptSecret = CleanConfigValue(_configuration["EmailSettings:GoogleScriptSecret"])
+        var googleScriptSecret = CleanConfigValue(_emailSettings.GoogleScriptSecret)
+            ?? CleanConfigValue(_configuration["EmailSettings:GoogleScriptSecret"])
             ?? CleanConfigValue(_configuration["GOOGLE_SCRIPT_EMAIL_SECRET"])
             ?? CleanConfigValue(Environment.GetEnvironmentVariable("EmailSettings__GoogleScriptSecret"))
             ?? CleanConfigValue(Environment.GetEnvironmentVariable("GOOGLE_SCRIPT_EMAIL_SECRET"));
 
         if (string.IsNullOrWhiteSpace(googleScriptUrl))
         {
-            Console.WriteLine("[EMAIL_CONFIG_MISSING] EmailSettings:GoogleScriptUrl is not configured.");
+            _logger.LogError("Email delivery aborted: EmailSettings:GoogleScriptUrl is not configured.");
             throw new InvalidOperationException("Email settings (EmailSettings:GoogleScriptUrl) are not configured.");
         }
 
-        Console.WriteLine($"[EMAIL_SENDING] Sending email to {toEmail} via Google Apps Script HTTPS...");
+        _logger.LogInformation("Sending email to {Recipient} via Google Apps Script HTTPS.", toEmail);
 
         var payload = new
         {
             secret = googleScriptSecret ?? string.Empty,
             to = toEmail.Trim(),
-            subject = subject,
+            subject,
             htmlBody = body,
-            senderName = senderName
+            senderName
         };
 
+        var httpClient = _httpClientFactory.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post, googleScriptUrl)
         {
             Content = new StringContent(
@@ -65,17 +79,20 @@ public class EmailSender
             )
         };
 
-        using var response = await _httpClient.SendAsync(request);
+        using var response = await httpClient.SendAsync(request);
         var responseText = await response.Content.ReadAsStringAsync();
 
         if (response.IsSuccessStatusCode && IsGoogleScriptSuccess(responseText))
         {
-            Console.WriteLine($"[EMAIL_SUCCESS] Email successfully sent to {toEmail} via Google Apps Script!");
+            _logger.LogInformation("Email successfully sent to {Recipient} via Google Apps Script.", toEmail);
             return;
         }
 
         var snippet = responseText.Length > 300 ? responseText[..300] : responseText;
-        Console.WriteLine($"[GAS_EMAIL_ERROR] Google Apps Script returned status {(int)response.StatusCode}: {snippet}");
+        _logger.LogError(
+            "Google Apps Script email delivery failed with HTTP {StatusCode}: {ResponseSnippet}",
+            (int)response.StatusCode,
+            snippet);
         throw new InvalidOperationException($"Google Apps Script email delivery failed (HTTP {(int)response.StatusCode}).");
     }
 

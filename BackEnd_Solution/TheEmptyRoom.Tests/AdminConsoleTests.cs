@@ -236,7 +236,15 @@ public class AdminConsoleTests
         };
 
         _userRepoMock.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(user);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _userRepoMock.Setup(r => r.BanUserAndRevokeSessionsAsync(userId, It.IsAny<UserBanInfo>()))
+            .ReturnsAsync((string _, UserBanInfo info) =>
+            {
+                user.Status = "BANNED";
+                user.BanInfo = info;
+                user.IsWebOnline = false;
+                user.IsGameOnline = false;
+                return user;
+            });
 
         var request = new BanUserRequest
         {
@@ -268,7 +276,13 @@ public class AdminConsoleTests
         var user = new User { Id = userId, Username = "cheater", Status = "ACTIVE" };
 
         _userRepoMock.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(user);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _userRepoMock.Setup(r => r.BanUserAndRevokeSessionsAsync(userId, It.IsAny<UserBanInfo>()))
+            .ReturnsAsync((string _, UserBanInfo info) =>
+            {
+                user.Status = "BANNED";
+                user.BanInfo = info;
+                return user;
+            });
 
         var request = new BanUserRequest
         {
@@ -303,7 +317,13 @@ public class AdminConsoleTests
         };
 
         _userRepoMock.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync(user);
-        _userRepoMock.Setup(r => r.UpdateAsync(It.IsAny<User>())).Returns(Task.CompletedTask);
+        _userRepoMock.Setup(r => r.UnbanUserAsync(userId))
+            .ReturnsAsync(() =>
+            {
+                user.Status = "ACTIVE";
+                user.BanInfo = null;
+                return user;
+            });
 
         // Act
         var result = await _usersController.UnbanUser(userId);

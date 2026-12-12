@@ -14,12 +14,12 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 public class UsersController : ControllerBase
 {
     private readonly IUserRepository _userRepository;
-    private readonly IAuthService _authService;
+    private readonly IUserProfileService _userProfileService;
 
-    public UsersController(IUserRepository userRepository, IAuthService authService)
+    public UsersController(IUserRepository userRepository, IUserProfileService userProfileService)
     {
         _userRepository = userRepository;
-        _authService = authService;
+        _userProfileService = userProfileService;
     }
 
     /// <summary>
@@ -38,13 +38,11 @@ public class UsersController : ControllerBase
             return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
         }
 
-        var user = await _userRepository.GetByIdAsync(currentUserId);
+        var user = await _userProfileService.GetProfileAsync(currentUserId);
         if (user == null)
         {
             return NotFound(ApiResponse<object>.Fail("User not found."));
         }
-
-        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
 
         var response = new UserResponse
         {
@@ -95,7 +93,7 @@ public class UsersController : ControllerBase
 
         try
         {
-            var updatedUser = await _authService.UpdateProfileAsync(currentUserId, request.DisplayName, request.Bio);
+            var updatedUser = await _userProfileService.UpdateProfileAsync(currentUserId, request.DisplayName, request.Bio);
             var response = new UserResponse
             {
                 Id = updatedUser.Id ?? string.Empty,
@@ -150,7 +148,7 @@ public class UsersController : ControllerBase
 
         try
         {
-            await _authService.ChangePasswordAsync(currentUserId, request.CurrentPassword, request.NewPassword);
+            await _userProfileService.ChangePasswordAsync(currentUserId, request.CurrentPassword, request.NewPassword);
             return Ok(ApiResponse<string?>.Ok(null, "Password changed successfully."));
         }
         catch (InvalidOperationException ex)

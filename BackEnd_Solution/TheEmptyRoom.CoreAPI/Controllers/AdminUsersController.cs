@@ -110,41 +110,14 @@ public class AdminUsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
         }
 
-        if (!string.IsNullOrWhiteSpace(request.Role))
-        {
-            var role = request.Role.Trim().ToLowerInvariant();
-            if (role == "admin" || role == "user")
-            {
-                user.Role = role;
-            }
-        }
+        var updatedUser = await _userRepository.AdminUpdateUserFieldsAsync(
+            user.Id!,
+            request.Role,
+            request.Status,
+            request.DisplayName,
+            request.Bio) ?? user;
 
-        if (!string.IsNullOrWhiteSpace(request.Status))
-        {
-            var status = request.Status.Trim().ToUpperInvariant();
-            if (status == "ACTIVE" || status == "PENDING" || status == "BANNED")
-            {
-                user.Status = status;
-                if (status != "BANNED")
-                {
-                    user.BanInfo = null;
-                }
-            }
-        }
-
-        if (request.Bio != null)
-        {
-            user.Bio = request.Bio;
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.DisplayName))
-        {
-            user.DisplayName = request.DisplayName.Trim();
-        }
-
-        await _userRepository.UpdateAsync(user);
-
-        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(user), "User updated successfully."));
+        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(updatedUser), "User updated successfully."));
     }
 
     [HttpPost("{id}/ban")]
@@ -191,8 +164,7 @@ public class AdminUsersController : ControllerBase
                 break;
         }
 
-        user.Status = "BANNED";
-        user.BanInfo = new UserBanInfo
+        var banInfo = new UserBanInfo
         {
             Reason = request.Reason,
             Duration = request.Duration.ToLowerInvariant(),
@@ -202,9 +174,9 @@ public class AdminUsersController : ControllerBase
             Note = request.Note
         };
 
-        await _userRepository.UpdateAsync(user);
+        var bannedUser = await _userRepository.BanUserAndRevokeSessionsAsync(user.Id!, banInfo) ?? user;
 
-        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(user), $"Đã khóa tài khoản người dùng '{user.Username}'."));
+        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(bannedUser), $"Đã khóa tài khoản người dùng '{bannedUser.Username}'."));
     }
 
     [HttpPost("{id}/unban")]
@@ -218,12 +190,9 @@ public class AdminUsersController : ControllerBase
             return NotFound(ApiResponse<object>.Fail($"User với ID '{id}' không tồn tại."));
         }
 
-        user.Status = "ACTIVE";
-        user.BanInfo = null;
+        var unbannedUser = await _userRepository.UnbanUserAsync(user.Id!) ?? user;
 
-        await _userRepository.UpdateAsync(user);
-
-        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(user), $"Đã mở khóa tài khoản người dùng '{user.Username}'."));
+        return Ok(ApiResponse<UserResponse>.Ok(MapToUserResponse(unbannedUser), $"Đã mở khóa tài khoản người dùng '{unbannedUser.Username}'."));
     }
 
     private static UserResponse MapToUserResponse(User user)

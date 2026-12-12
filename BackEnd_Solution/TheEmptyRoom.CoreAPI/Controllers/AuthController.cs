@@ -1,14 +1,13 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Caching.Memory;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Exceptions;
 using TheEmptyRoom.Infrastructure.Interfaces;
+using TheEmptyRoom.Infrastructure.Models;
 
 namespace TheEmptyRoom.CoreAPI.Controllers;
 
@@ -16,18 +15,20 @@ namespace TheEmptyRoom.CoreAPI.Controllers;
 [Route("api/[controller]")]
 public class AuthController : ControllerBase
 {
-    private const int SsoCodeTtlSeconds = 60;
-    private const string SsoCacheKeyPrefix = "sso_handoff:";
-    private static readonly object SsoCodeLock = new();
-
     private readonly IAuthService _authService;
-    private readonly IMemoryCache _memoryCache;
+    private readonly ISessionService _sessionService;
+    private readonly ISsoService _ssoService;
     private readonly ILogger<AuthController> _logger;
 
-    public AuthController(IAuthService authService, IMemoryCache memoryCache, ILogger<AuthController> logger)
+    public AuthController(
+        IAuthService authService,
+        ISessionService sessionService,
+        ISsoService ssoService,
+        ILogger<AuthController> logger)
     {
         _authService = authService;
-        _memoryCache = memoryCache;
+        _sessionService = sessionService;
+        _ssoService = ssoService;
         _logger = logger;
     }
 
@@ -42,19 +43,15 @@ public class AuthController : ControllerBase
     {
         if (!ModelState.IsValid)
         {
-            var validationErrors = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .ToList();
-            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
         }
 
         try
         {
-            var user = await _authService.RegisterAsync(request.Username, request.Email, request.Password);
+            await _authService.RegisterAsync(request.Username, request.Email, request.Password);
 
             return StatusCode(StatusCodes.Status201Created,
-               ApiResponse<object?>.Ok(null, "Registration successful. Please check your email for the verification code."));
+                ApiResponse<object?>.Ok(null, "Registration successful. Please check your email for the verification code."));
         }
         catch (InvalidOperationException ex)
         {
@@ -76,56 +73,19 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
-    [ProducesResponseType(typeof(object), StatusCodes.Status409Conflict)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
         if (!ModelState.IsValid)
         {
-            var validationErrors = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .ToList();
-            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
         }
 
         try
         {
             var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password, request.Platform);
-
-            var userResponse = new UserResponse
-            {
-                Id = user.Id ?? string.Empty,
-                Username = user.Username,
-                DisplayName = user.DisplayName ?? user.Username,
-                Email = user.Email,
-                Bio = user.Bio,
-                Role = user.Role,
-                Status = user.Status,
-                IsWebOnline = user.IsWebOnline,
-                IsGameOnline = user.IsGameOnline,
-                OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
-                TotalSpent = user.TotalSpent,
-                OrderCount = user.OrderCount,
-                CreatedAt = user.CreatedAt,
-                LastLogin = user.LastLogin,
-                BanInfo = user.BanInfo
-            };
-
-            var response = new AuthResponse
-            {
-                Id = user.Id ?? string.Empty,
-                Username = user.Username,
-                DisplayName = user.DisplayName ?? user.Username,
-                Email = user.Email,
-                Role = user.Role,
-                Status = user.Status,
-                Token = token,
-                User = userResponse,
-                CreatedAt = user.CreatedAt
-            };
-
-            return Ok(ApiResponse<AuthResponse>.Ok(response, "Login successful."));
+            return Ok(ApiResponse<AuthResponse>.Ok(BuildAuthResponse(user, token), "Login successful."));
         }
         catch (ArgumentException ex)
         {
@@ -133,33 +93,37 @@ public class AuthController : ControllerBase
         }
         catch (AccountAlreadyOnlineException ex)
         {
-            return StatusCode(StatusCodes.Status409Conflict, new
+            return StatusCode(StatusCodes.Status409Conflict, new AuthErrorResponse
             {
-                success = false,
-                message = ex.Message,
-                platform = ex.Platform
+                Success = false,
+                ErrorCode = AuthErrorCodes.AlreadyOnline,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                Platform = ex.Platform
             });
         }
         catch (UserBannedException ex)
         {
-            // Ban check: HTTP 403 Forbidden with banInfo
-            return StatusCode(StatusCodes.Status403Forbidden, new
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
             {
-                success = false,
-                message = ex.Message,
-                banInfo = ex.BanInfo
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthBanned,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                BanInfo = ex.BanInfo
             });
         }
         catch (AccountNotVerifiedException ex)
         {
-            // Chuyển hướng người dùng sang trang xác thực OTP
-            return StatusCode(StatusCodes.Status403Forbidden, new
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
             {
-                success = false,
-                requiresVerification = true,
-                email = ex.Email,
-                username = ex.Username,
-                message = ex.Message
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthUnverified,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                RequiresVerification = true,
+                Email = ex.Email,
+                Username = ex.Username
             });
         }
         catch (UnauthorizedAccessException ex)
@@ -186,11 +150,7 @@ public class AuthController : ControllerBase
     {
         if (!ModelState.IsValid)
         {
-            var validationErrors = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .ToList();
-            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
         }
 
         try
@@ -218,30 +178,11 @@ public class AuthController : ControllerBase
                     return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked verification code."));
                 }
 
-                var userResponse = new UserResponse
-                {
-                    Id = result.User.Id ?? string.Empty,
-                    Username = result.User.Username,
-                    DisplayName = result.User.DisplayName ?? result.User.Username,
-                    Email = result.User.Email,
-                    Bio = result.User.Bio,
-                    Role = result.User.Role,
-                    Status = result.User.Status,
-                    IsWebOnline = result.User.IsWebOnline,
-                    IsGameOnline = result.User.IsGameOnline,
-                    OwnedItemKeys = result.User.OwnedItemKeys ?? new List<string>(),
-                    TotalSpent = result.User.TotalSpent,
-                    OrderCount = result.User.OrderCount,
-                    CreatedAt = result.User.CreatedAt,
-                    LastLogin = result.User.LastLogin,
-                    BanInfo = result.User.BanInfo
-                };
-
                 return Ok(ApiResponse<VerifyOtpResponse>.Ok(new VerifyOtpResponse
                 {
                     Purpose = "register",
                     Token = result.Token,
-                    User = userResponse
+                    User = MapToUserResponse(result.User)
                 }, "Account verified successfully! Welcome to The Empty Room."));
             }
         }
@@ -262,29 +203,37 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Log out the current user from the specified platform ("web" or "game"), clearing the online flag.
+    /// Log out the current user from the JWT's signed platform claim ("web" or "game"), clearing the online flag.
+    /// Body platform is intentionally ignored to prevent cross-platform session tampering.
     /// </summary>
     [Authorize]
     [HttpPost("logout")]
     [ProducesResponseType(typeof(ApiResponse<string?>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Logout([FromBody] LogoutRequest? request = null)
     {
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(currentUserId))
-        {
-            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
-        }
-
-        var platform = !string.IsNullOrWhiteSpace(request?.Platform)
-            ? request.Platform
-            : User.FindFirstValue("platform");
+        var platform = User.FindFirstValue("platform");
         var sessionId = User.FindFirstValue(JwtRegisteredClaimNames.Jti);
+
+        if (string.IsNullOrWhiteSpace(currentUserId) ||
+            string.IsNullOrWhiteSpace(platform) ||
+            string.IsNullOrWhiteSpace(sessionId))
+        {
+            return Unauthorized(new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.SessionRevoked,
+                Code = AuthErrorCodes.SessionRevoked,
+                Message = "User identity or session claims are missing.",
+                Errors = new List<string> { "User identity or session claims are missing." }
+            });
+        }
 
         try
         {
-            await _authService.LogoutAsync(currentUserId, platform, sessionId);
+            await _sessionService.LogoutAsync(currentUserId, platform, sessionId);
             return Ok(ApiResponse<string?>.Ok(null, "Logged out successfully."));
         }
         catch (ArgumentException ex)
@@ -300,36 +249,46 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Refresh the online heartbeat timestamp for the current game session.
+    /// Refresh the online heartbeat timestamp for the current JWT's signed platform session.
     /// </summary>
     [Authorize]
     [HttpPost("heartbeat")]
     [ProducesResponseType(typeof(ApiResponse<string?>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Heartbeat([FromBody] LogoutRequest? request = null)
     {
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (string.IsNullOrWhiteSpace(currentUserId))
-        {
-            return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
-        }
-
-        var platform = !string.IsNullOrWhiteSpace(request?.Platform)
-            ? request.Platform
-            : User.FindFirstValue("platform");
+        var platform = User.FindFirstValue("platform");
         var sessionId = User.FindFirstValue(JwtRegisteredClaimNames.Jti);
+
+        if (string.IsNullOrWhiteSpace(currentUserId) ||
+            string.IsNullOrWhiteSpace(platform) ||
+            string.IsNullOrWhiteSpace(sessionId))
+        {
+            return Unauthorized(new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.SessionRevoked,
+                Code = AuthErrorCodes.SessionRevoked,
+                Message = "User identity or session claims are missing.",
+                Errors = new List<string> { "User identity or session claims are missing." }
+            });
+        }
 
         try
         {
-            var isActive = await _authService.HeartbeatAsync(currentUserId, platform, sessionId);
+            var isActive = await _sessionService.HeartbeatAsync(currentUserId, platform, sessionId);
             if (!isActive)
             {
-                return Unauthorized(new
+                const string revokedMessage = "Phiên đăng nhập đã hết hạn hoặc bị thay thế bởi thiết bị khác.";
+                return Unauthorized(new AuthErrorResponse
                 {
-                    success = false,
-                    code = "SESSION_REVOKED",
-                    message = "Phiên đăng nhập đã hết hạn hoặc bị thay thế bởi thiết bị khác."
+                    Success = false,
+                    ErrorCode = AuthErrorCodes.SessionRevoked,
+                    Code = AuthErrorCodes.SessionRevoked,
+                    Message = revokedMessage,
+                    Errors = new List<string> { revokedMessage }
                 });
             }
 
@@ -348,15 +307,18 @@ public class AuthController : ControllerBase
     }
 
     /// <summary>
-    /// Legacy/Direct Email Verification endpoint.
+    /// Legacy/Direct Email Verification endpoint. Use POST /api/auth/verify-otp instead.
     /// </summary>
+    [Obsolete("Use /api/auth/verify-otp instead")]
     [HttpPost("verify-email")]
     [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> VerifyEmail([FromBody] VerifyOtpRequest request)
     {
         try
         {
+#pragma warning disable CS0618
             bool isValid = await _authService.VerifyEmailAsync(request.Email, request.OTPCode);
+#pragma warning restore CS0618
             if (!isValid)
                 return BadRequest(ApiResponse<object>.Fail("Invalid, expired, or locked verification code."));
 
@@ -403,15 +365,11 @@ public class AuthController : ControllerBase
     {
         if (!ModelState.IsValid)
         {
-            var validationErrors = ModelState.Values
-                .SelectMany(v => v.Errors)
-                .Select(e => e.ErrorMessage)
-                .ToList();
-            return BadRequest(ApiResponse<object>.Fail("Validation failed.", validationErrors));
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
         }
 
-        var tokenOrOtp = !string.IsNullOrWhiteSpace(request.ResetToken) 
-            ? request.ResetToken 
+        var tokenOrOtp = !string.IsNullOrWhiteSpace(request.ResetToken)
+            ? request.ResetToken
             : request.OTPCode;
 
         if (string.IsNullOrWhiteSpace(tokenOrOtp))
@@ -440,6 +398,7 @@ public class AuthController : ControllerBase
     /// Resend OTP for email verification.
     /// </summary>
     [HttpPost("resend-verification-otp")]
+    [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> ResendVerificationOtp([FromBody] ForgotPasswordRequest request)
     {
         try
@@ -463,6 +422,7 @@ public class AuthController : ControllerBase
     /// Resend OTP for forgot password.
     /// </summary>
     [HttpPost("resend-forgot-password-otp")]
+    [EnableRateLimiting("otp-limiter")]
     public async Task<IActionResult> ResendForgotPasswordOtp([FromBody] ForgotPasswordRequest request)
     {
         try
@@ -491,7 +451,7 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("auth-limiter")]
     [ProducesResponseType(typeof(ApiResponse<SsoCodeResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
-    public IActionResult CreateSsoCode()
+    public async Task<IActionResult> CreateSsoCode()
     {
         var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrWhiteSpace(currentUserId))
@@ -499,27 +459,26 @@ public class AuthController : ControllerBase
             return Unauthorized(ApiResponse<object>.Fail("User identity is missing."));
         }
 
-        var code = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-            .Replace('+', '-')
-            .Replace('/', '_')
-            .TrimEnd('=');
-
-        var cacheKey = SsoCacheKeyPrefix + code;
-        _memoryCache.Set(
-            cacheKey,
-            currentUserId,
-            new MemoryCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(SsoCodeTtlSeconds)
-            });
-
-        var response = new SsoCodeResponse
+        try
         {
-            Code = code,
-            ExpiresInSeconds = SsoCodeTtlSeconds
-        };
+            var (code, expiresInSeconds) = await _ssoService.IssueSsoCodeAsync(currentUserId);
 
-        return Ok(ApiResponse<SsoCodeResponse>.Ok(response, "SSO code generated."));
+            return Ok(ApiResponse<SsoCodeResponse>.Ok(new SsoCodeResponse
+            {
+                Code = code,
+                ExpiresInSeconds = expiresInSeconds
+            }, "SSO code generated."));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in CreateSsoCode.");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during SSO code generation."));
+        }
     }
 
     /// <summary>
@@ -530,7 +489,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
-    [ProducesResponseType(typeof(object), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> ExchangeSsoCode([FromBody] SsoExchangeRequest request)
     {
         if (!ModelState.IsValid || string.IsNullOrWhiteSpace(request.Code))
@@ -538,75 +497,33 @@ public class AuthController : ControllerBase
             return BadRequest(ApiResponse<object>.Fail("SSO code is required."));
         }
 
-        var cacheKey = SsoCacheKeyPrefix + request.Code.Trim();
-        string? userId;
-
-        lock (SsoCodeLock)
-        {
-            if (!_memoryCache.TryGetValue(cacheKey, out userId) || string.IsNullOrWhiteSpace(userId))
-            {
-                return Unauthorized(ApiResponse<object>.Fail("Invalid or expired SSO code."));
-            }
-
-            _memoryCache.Remove(cacheKey);
-        }
-
         try
         {
-            var (user, token) = await _authService.IssueWebSessionAsync(userId);
-
-            var userResponse = new UserResponse
-            {
-                Id = user.Id ?? string.Empty,
-                Username = user.Username,
-                DisplayName = user.DisplayName ?? user.Username,
-                Email = user.Email,
-                Bio = user.Bio,
-                Role = user.Role,
-                Status = user.Status,
-                IsWebOnline = user.IsWebOnline,
-                IsGameOnline = user.IsGameOnline,
-                OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
-                TotalSpent = user.TotalSpent,
-                OrderCount = user.OrderCount,
-                CreatedAt = user.CreatedAt,
-                LastLogin = user.LastLogin,
-                BanInfo = user.BanInfo
-            };
-
-            var response = new AuthResponse
-            {
-                Id = user.Id ?? string.Empty,
-                Username = user.Username,
-                DisplayName = user.DisplayName ?? user.Username,
-                Email = user.Email,
-                Role = user.Role,
-                Status = user.Status,
-                Token = token,
-                User = userResponse,
-                CreatedAt = user.CreatedAt
-            };
-
-            return Ok(ApiResponse<AuthResponse>.Ok(response, "SSO login successful."));
+            var (user, token) = await _ssoService.ExchangeSsoCodeAsync(request.Code);
+            return Ok(ApiResponse<AuthResponse>.Ok(BuildAuthResponse(user, token), "SSO login successful."));
         }
         catch (UserBannedException ex)
         {
-            return StatusCode(StatusCodes.Status403Forbidden, new
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
             {
-                success = false,
-                message = ex.Message,
-                banInfo = ex.BanInfo
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthBanned,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                BanInfo = ex.BanInfo
             });
         }
         catch (AccountNotVerifiedException ex)
         {
-            return StatusCode(StatusCodes.Status403Forbidden, new
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
             {
-                success = false,
-                requiresVerification = true,
-                email = ex.Email,
-                username = ex.Username,
-                message = ex.Message
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthUnverified,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                RequiresVerification = true,
+                Email = ex.Email,
+                Username = ex.Username
             });
         }
         catch (UnauthorizedAccessException ex)
@@ -620,4 +537,42 @@ public class AuthController : ControllerBase
                 ApiResponse<object>.Fail("An unexpected error occurred during SSO exchange."));
         }
     }
+
+    private List<string> ExtractModelErrors() =>
+        ModelState.Values
+            .SelectMany(v => v.Errors)
+            .Select(e => e.ErrorMessage)
+            .ToList();
+
+    private static UserResponse MapToUserResponse(User user) => new()
+    {
+        Id = user.Id ?? string.Empty,
+        Username = user.Username,
+        DisplayName = user.DisplayName ?? user.Username,
+        Email = user.Email,
+        Bio = user.Bio,
+        Role = user.Role,
+        Status = user.Status,
+        IsWebOnline = user.IsWebOnline,
+        IsGameOnline = user.IsGameOnline,
+        OwnedItemKeys = user.OwnedItemKeys ?? new List<string>(),
+        TotalSpent = user.TotalSpent,
+        OrderCount = user.OrderCount,
+        CreatedAt = user.CreatedAt,
+        LastLogin = user.LastLogin,
+        BanInfo = user.BanInfo
+    };
+
+    private static AuthResponse BuildAuthResponse(User user, string token) => new()
+    {
+        Id = user.Id ?? string.Empty,
+        Username = user.Username,
+        DisplayName = user.DisplayName ?? user.Username,
+        Email = user.Email,
+        Role = user.Role,
+        Status = user.Status,
+        Token = token,
+        User = MapToUserResponse(user),
+        CreatedAt = user.CreatedAt
+    };
 }
