@@ -68,6 +68,10 @@ public class AdminStoreController : ControllerBase
         {
             TotalRevenue = paymentStats.TotalRevenue,
             TotalOrders = paymentStats.TotalOrders,
+            SuccessOrders = paymentStats.SuccessOrders,
+            PendingOrders = paymentStats.PendingOrders,
+            CancelledOrders = paymentStats.CancelledOrders,
+            FailedOrders = paymentStats.FailedOrders,
             ActiveSkinsCount = activeSkinsCount,
             TotalSkinsCount = totalSkinsCount
         };
