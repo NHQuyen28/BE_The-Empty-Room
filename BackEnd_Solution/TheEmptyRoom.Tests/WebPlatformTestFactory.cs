@@ -294,20 +294,25 @@ public class InMemoryUserRepository : IUserRepository
         return Task.FromResult(user);
     }
 
-    public Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null)
+    public Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null, string? deviceId = null)
     {
         if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
         var effectiveTtl = onlineTtl ?? TimeSpan.FromSeconds(90);
         var staleThreshold = lastLogin.Subtract(effectiveTtl);
+        var normalizedDeviceId = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId.Trim();
         lock (u)
         {
             if (platform == LoginPlatform.Game)
             {
-                if (u.IsGameOnline && u.GameLastSeenAt.HasValue && u.GameLastSeenAt.Value >= staleThreshold)
+                var isSameDevice = !string.IsNullOrEmpty(normalizedDeviceId)
+                    && string.Equals(u.ActiveGameDeviceId, normalizedDeviceId, StringComparison.Ordinal);
+
+                if (u.IsGameOnline && u.GameLastSeenAt.HasValue && u.GameLastSeenAt.Value >= staleThreshold && !isSameDevice)
                     return Task.FromResult(false);
                 u.IsGameOnline = true;
                 u.GameLastSeenAt = lastLogin;
                 u.ActiveGameSessionId = sessionId;
+                u.ActiveGameDeviceId = normalizedDeviceId;
             }
             else
             {
@@ -316,14 +321,16 @@ public class InMemoryUserRepository : IUserRepository
                 u.IsWebOnline = true;
                 u.WebLastSeenAt = lastLogin;
                 u.ActiveWebSessionId = sessionId;
+                u.ActiveWebDeviceId = normalizedDeviceId;
             }
             u.LastLogin = lastLogin;
             return Task.FromResult(true);
         }
     }
 
-    public Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null)
+    public Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, string? deviceId = null)
     {
+        var normalizedDeviceId = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId.Trim();
         if (_store.TryGetValue(userId, out var u))
         {
             lock (u)
@@ -333,12 +340,14 @@ public class InMemoryUserRepository : IUserRepository
                     u.IsGameOnline = true;
                     u.GameLastSeenAt = lastLogin;
                     u.ActiveGameSessionId = sessionId;
+                    u.ActiveGameDeviceId = normalizedDeviceId;
                 }
                 else
                 {
                     u.IsWebOnline = true;
                     u.WebLastSeenAt = lastLogin;
                     u.ActiveWebSessionId = sessionId;
+                    u.ActiveWebDeviceId = normalizedDeviceId;
                 }
                 u.LastLogin = lastLogin;
             }
@@ -359,6 +368,7 @@ public class InMemoryUserRepository : IUserRepository
                         u.IsGameOnline = false;
                         u.GameLastSeenAt = null;
                         u.ActiveGameSessionId = null;
+                        u.ActiveGameDeviceId = null;
                     }
                 }
                 else
@@ -368,6 +378,7 @@ public class InMemoryUserRepository : IUserRepository
                         u.IsWebOnline = false;
                         u.WebLastSeenAt = null;
                         u.ActiveWebSessionId = null;
+                        u.ActiveWebDeviceId = null;
                     }
                 }
             }
@@ -457,6 +468,8 @@ public class InMemoryUserRepository : IUserRepository
             u.GameLastSeenAt = null;
             u.ActiveWebSessionId = null;
             u.ActiveGameSessionId = null;
+            u.ActiveWebDeviceId = null;
+            u.ActiveGameDeviceId = null;
             return Task.FromResult(true);
         }
     }
@@ -485,6 +498,8 @@ public class InMemoryUserRepository : IUserRepository
             u.GameLastSeenAt = null;
             u.ActiveWebSessionId = null;
             u.ActiveGameSessionId = null;
+            u.ActiveWebDeviceId = null;
+            u.ActiveGameDeviceId = null;
             return Task.FromResult<User?>(u);
         }
     }
@@ -535,6 +550,8 @@ public class InMemoryUserRepository : IUserRepository
                 u.GameLastSeenAt = null;
                 u.ActiveWebSessionId = null;
                 u.ActiveGameSessionId = null;
+                u.ActiveWebDeviceId = null;
+                u.ActiveGameDeviceId = null;
             }
             if (bio != null) u.Bio = bio;
             if (!string.IsNullOrWhiteSpace(displayName)) u.DisplayName = displayName.Trim();

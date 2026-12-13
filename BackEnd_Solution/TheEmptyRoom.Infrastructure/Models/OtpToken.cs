@@ -8,6 +8,7 @@ public static class OtpPurpose
     public const string EmailVerification = "email_verification";
     public const string ResetPassword = "reset_password";
     public const string PasswordResetToken = "password_reset_token";
+    public const string SessionTakeover = "session_takeover";
 }
 
 [BsonIgnoreExtraElements]

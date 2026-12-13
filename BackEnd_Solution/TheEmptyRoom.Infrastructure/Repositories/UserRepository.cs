@@ -109,7 +109,7 @@ public class UserRepository : IUserRepository
 
     private static readonly TimeSpan DefaultOnlineTtl = TimeSpan.FromSeconds(90);
 
-    public async Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null)
+    public async Task<bool> TrySetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, TimeSpan? onlineTtl = null, string? deviceId = null)
     {
         var normalized = LoginPlatform.Normalize(platform);
         var effectiveTtl = onlineTtl ?? DefaultOnlineTtl;
@@ -121,19 +121,30 @@ public class UserRepository : IUserRepository
         if (normalized == LoginPlatform.Game)
         {
             var staleThreshold = lastLogin.Subtract(effectiveTtl);
-            notOnlineFilter = Builders<User>.Filter.Or(
+            var conditions = new List<FilterDefinition<User>>
+            {
                 Builders<User>.Filter.Ne(u => u.IsGameOnline, true),
                 Builders<User>.Filter.Eq(u => u.GameLastSeenAt, null),
                 Builders<User>.Filter.Lt(u => u.GameLastSeenAt, staleThreshold)
-            );
+            };
+
+            // AAA crash reconnect: same physical device reconnecting after game crash/Alt+F4 reclaims immediately without 90s lock.
+            if (!string.IsNullOrWhiteSpace(deviceId))
+            {
+                conditions.Add(Builders<User>.Filter.Eq(u => u.ActiveGameDeviceId, deviceId));
+            }
+
+            notOnlineFilter = Builders<User>.Filter.Or(conditions);
             update = Builders<User>.Update
                 .Set(u => u.IsGameOnline, true)
                 .Set(u => u.GameLastSeenAt, lastLogin)
                 .Set(u => u.ActiveGameSessionId, sessionId)
+                .Set(u => u.ActiveGameDeviceId, deviceId)
                 .Set(u => u.LastLogin, lastLogin);
         }
         else
         {
+            // Strict Web <-> Web isolation: block second Web login while an active Web session is alive.
             var staleThreshold = lastLogin.Subtract(effectiveTtl);
             notOnlineFilter = Builders<User>.Filter.Or(
                 Builders<User>.Filter.Ne(u => u.IsWebOnline, true),
@@ -144,6 +155,7 @@ public class UserRepository : IUserRepository
                 .Set(u => u.IsWebOnline, true)
                 .Set(u => u.WebLastSeenAt, lastLogin)
                 .Set(u => u.ActiveWebSessionId, sessionId)
+                .Set(u => u.ActiveWebDeviceId, deviceId)
                 .Set(u => u.LastLogin, lastLogin);
         }
 
@@ -154,7 +166,7 @@ public class UserRepository : IUserRepository
         return result.ModifiedCount > 0;
     }
 
-    public async Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null)
+    public async Task ForceSetOnlineAsync(string userId, string platform, DateTime lastLogin, string? sessionId = null, string? deviceId = null)
     {
         var normalized = LoginPlatform.Normalize(platform);
         var filter = Builders<User>.Filter.Eq(u => u.Id, userId);
@@ -164,11 +176,13 @@ public class UserRepository : IUserRepository
                 .Set(u => u.IsGameOnline, true)
                 .Set(u => u.GameLastSeenAt, lastLogin)
                 .Set(u => u.ActiveGameSessionId, sessionId)
+                .Set(u => u.ActiveGameDeviceId, deviceId)
                 .Set(u => u.LastLogin, lastLogin)
             : Builders<User>.Update
                 .Set(u => u.IsWebOnline, true)
                 .Set(u => u.WebLastSeenAt, lastLogin)
                 .Set(u => u.ActiveWebSessionId, sessionId)
+                .Set(u => u.ActiveWebDeviceId, deviceId)
                 .Set(u => u.LastLogin, lastLogin);
 
         await _context.Users.UpdateOneAsync(filter, update);
@@ -195,10 +209,12 @@ public class UserRepository : IUserRepository
                 .Set(u => u.IsGameOnline, false)
                 .Unset(u => u.GameLastSeenAt)
                 .Unset(u => u.ActiveGameSessionId)
+                .Unset(u => u.ActiveGameDeviceId)
             : Builders<User>.Update
                 .Set(u => u.IsWebOnline, false)
                 .Unset(u => u.WebLastSeenAt)
-                .Unset(u => u.ActiveWebSessionId);
+                .Unset(u => u.ActiveWebSessionId)
+                .Unset(u => u.ActiveWebDeviceId);
 
         await _context.Users.UpdateOneAsync(Builders<User>.Filter.And(filters), update);
     }
@@ -306,7 +322,9 @@ public class UserRepository : IUserRepository
             .Unset(u => u.WebLastSeenAt)
             .Unset(u => u.GameLastSeenAt)
             .Unset(u => u.ActiveWebSessionId)
-            .Unset(u => u.ActiveGameSessionId);
+            .Unset(u => u.ActiveGameSessionId)
+            .Unset(u => u.ActiveWebDeviceId)
+            .Unset(u => u.ActiveGameDeviceId);
 
         var result = await _context.Users.UpdateOneAsync(
             Builders<User>.Filter.Eq(u => u.Id, userId),
@@ -349,7 +367,9 @@ public class UserRepository : IUserRepository
             .Unset(u => u.WebLastSeenAt)
             .Unset(u => u.GameLastSeenAt)
             .Unset(u => u.ActiveWebSessionId)
-            .Unset(u => u.ActiveGameSessionId);
+            .Unset(u => u.ActiveGameSessionId)
+            .Unset(u => u.ActiveWebDeviceId)
+            .Unset(u => u.ActiveGameDeviceId);
 
         return await _context.Users.FindOneAndUpdateAsync(
             Builders<User>.Filter.Eq(u => u.Id, userId),
@@ -408,6 +428,8 @@ public class UserRepository : IUserRepository
             updates.Add(Builders<User>.Update.Unset(u => u.GameLastSeenAt));
             updates.Add(Builders<User>.Update.Unset(u => u.ActiveWebSessionId));
             updates.Add(Builders<User>.Update.Unset(u => u.ActiveGameSessionId));
+            updates.Add(Builders<User>.Update.Unset(u => u.ActiveWebDeviceId));
+            updates.Add(Builders<User>.Update.Unset(u => u.ActiveGameDeviceId));
         }
 
         if (bio != null)

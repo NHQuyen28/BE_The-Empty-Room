@@ -97,9 +97,65 @@ public class AuthService : IAuthService
         return createdUser;
     }
 
-    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password, string? platform = null)
+    public async Task<(User User, string Token)> LoginAsync(string usernameOrEmail, string password, string? platform = null, string? deviceId = null)
     {
         var normalizedPlatform = LoginPlatform.Normalize(platform);
+        var user = await AuthenticateAndCheckEligibilityAsync(usernameOrEmail, password);
+        return await _sessionService.StartSessionAsync(user, normalizedPlatform, deviceId);
+    }
+
+    public async Task<string> RequestSessionTakeoverOtpAsync(string usernameOrEmail, string password, string? platform = "game")
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        if (normalizedPlatform != LoginPlatform.Game)
+        {
+            throw new InvalidOperationException("Chức năng xác thực chiếm phiên qua OTP chỉ hỗ trợ cho nền tảng game.");
+        }
+
+        var user = await AuthenticateAndCheckEligibilityAsync(usernameOrEmail, password);
+
+        var otp = await _otpService.IssueOtpAsync(user.Id!, OtpPurpose.SessionTakeover, enforceCooldown: true);
+        var emailBody = EmailTemplates.GenerateSessionTakeoverEmail(user.Username, otp);
+        try
+        {
+            await _emailSender.SendEmailAsync(user.Email, "[THE EMPTY ROOM] Mã Xác Thực Đăng Nhập Game Trên Thiết Bị Mới", emailBody);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send session takeover OTP email for {Email}.", user.Email);
+            LogDevelopmentOtpOnly(user.Username, OtpPurpose.SessionTakeover, otp);
+        }
+
+        return SessionService.MaskEmail(user.Email);
+    }
+
+    public async Task<(User User, string Token)> ConfirmSessionTakeoverAsync(
+        string usernameOrEmail,
+        string password,
+        string otpCode,
+        string? platform = "game",
+        string? deviceId = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        if (normalizedPlatform != LoginPlatform.Game)
+        {
+            throw new InvalidOperationException("Chức năng xác thực chiếm phiên qua OTP chỉ hỗ trợ cho nền tảng game.");
+        }
+
+        var user = await AuthenticateAndCheckEligibilityAsync(usernameOrEmail, password);
+
+        await _otpService.ValidateAndConsumeOrThrowAsync(
+            user.Id!,
+            OtpPurpose.SessionTakeover,
+            otpCode,
+            "Mã xác thực đăng nhập đã hết hạn hoặc bị khóa. Vui lòng yêu cầu mã mới.",
+            "Mã xác thực đăng nhập không chính xác.");
+
+        return await _sessionService.ForceStartSessionAsync(user, LoginPlatform.Game, deviceId);
+    }
+
+    private async Task<User> AuthenticateAndCheckEligibilityAsync(string usernameOrEmail, string password)
+    {
         var trimmedIdentifier = usernameOrEmail.Trim();
         var user = await _userRepository.GetByUsernameOrEmailAsync(trimmedIdentifier);
 
@@ -140,7 +196,7 @@ public class AuthService : IAuthService
             throw new AccountNotVerifiedException(user.Email, user.Username, "Tài khoản chưa được kích hoạt. Vui lòng xác thực mã OTP gửi về email.");
         }
 
-        return await _sessionService.StartSessionAsync(user, normalizedPlatform);
+        return user;
     }
 
     public async Task GenerateAndSendOtpAsync(string email)

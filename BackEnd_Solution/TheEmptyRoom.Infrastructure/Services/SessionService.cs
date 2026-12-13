@@ -52,9 +52,10 @@ public class SessionService : ISessionService
         throw new UserBannedException(user.BanInfo, $"Tài khoản của bạn đã bị khóa ({durationText}). Lý do: {reason}.");
     }
 
-    public async Task<(User User, string Token)> StartSessionAsync(User user, string? platform = null)
+    public async Task<(User User, string Token)> StartSessionAsync(User user, string? platform = null, string? deviceId = null)
     {
         var normalizedPlatform = LoginPlatform.Normalize(platform);
+        var normalizedDeviceId = NormalizeDeviceId(deviceId);
         var now = DateTime.UtcNow;
         var sessionId = Guid.NewGuid().ToString();
 
@@ -63,31 +64,83 @@ public class SessionService : ISessionService
             normalizedPlatform,
             now,
             sessionId,
-            _authOptions.OnlineTtl);
+            _authOptions.OnlineTtl,
+            normalizedDeviceId);
 
         if (!acquired)
         {
-            throw new AccountAlreadyOnlineException(normalizedPlatform);
+            var isGame = normalizedPlatform == LoginPlatform.Game;
+            throw new AccountAlreadyOnlineException(
+                normalizedPlatform,
+                canTakeover: isGame,
+                requiresOtp: isGame,
+                maskedEmail: isGame ? MaskEmail(user.Email) : null);
         }
 
+        ApplyLocalSessionState(user, normalizedPlatform, now, sessionId, normalizedDeviceId);
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
+        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
+        return (user, token);
+    }
+
+    public async Task<(User User, string Token)> ForceStartSessionAsync(User user, string? platform = null, string? deviceId = null)
+    {
+        var normalizedPlatform = LoginPlatform.Normalize(platform);
+        var normalizedDeviceId = NormalizeDeviceId(deviceId);
+        var now = DateTime.UtcNow;
+        var sessionId = Guid.NewGuid().ToString();
+
+        await _userRepository.ForceSetOnlineAsync(
+            user.Id!,
+            normalizedPlatform,
+            now,
+            sessionId,
+            normalizedDeviceId);
+
+        ApplyLocalSessionState(user, normalizedPlatform, now, sessionId, normalizedDeviceId);
+        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+
+        _logger.LogInformation(
+            "Session takeover completed for user {UserId} on platform '{Platform}'. Previous session invalidated.",
+            user.Id, normalizedPlatform);
+
+        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
+        return (user, token);
+    }
+
+    private static void ApplyLocalSessionState(User user, string normalizedPlatform, DateTime now, string sessionId, string? normalizedDeviceId)
+    {
         user.LastLogin = now;
         if (normalizedPlatform == LoginPlatform.Game)
         {
             user.IsGameOnline = true;
             user.GameLastSeenAt = now;
             user.ActiveGameSessionId = sessionId;
+            user.ActiveGameDeviceId = normalizedDeviceId;
         }
         else
         {
             user.IsWebOnline = true;
             user.WebLastSeenAt = now;
             user.ActiveWebSessionId = sessionId;
+            user.ActiveWebDeviceId = normalizedDeviceId;
         }
+    }
 
-        await _userRepository.EnsureUserHasDefaultSkinAsync(user);
+    internal static string? NormalizeDeviceId(string? deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return null;
+        var trimmed = deviceId.Trim();
+        return trimmed.Length > 128 ? trimmed[..128] : trimmed;
+    }
 
-        var token = _jwtTokenGenerator.GenerateToken(user, normalizedPlatform, sessionId);
-        return (user, token);
+    internal static string MaskEmail(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email)) return "***";
+        var atIndex = email.IndexOf('@');
+        if (atIndex <= 1) return "***" + (atIndex >= 0 ? email[atIndex..] : string.Empty);
+        return $"{email[0]}***{email[atIndex..]}";
     }
 
     public async Task<(User User, string Token)> IssueWebSessionAsync(string userId)

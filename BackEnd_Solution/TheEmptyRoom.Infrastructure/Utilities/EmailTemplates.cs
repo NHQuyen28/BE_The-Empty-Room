@@ -28,6 +28,18 @@ public static class EmailTemplates
         );
     }
 
+    public static string GenerateSessionTakeoverEmail(string username, string otpCode)
+    {
+        var safeUsername = WebUtility.HtmlEncode(username ?? string.Empty);
+        return BuildTemplate(
+            subBannerText: "XÁC THỰC ĐĂNG NHẬP GAME",
+            titleText: $"Cảnh báo đăng nhập — {safeUsername},",
+            descriptionText: "Có yêu cầu đăng nhập game từ thiết bị khác trong khi tài khoản của bạn đang trực tuyến. Nhập mã OTP dưới đây để đăng xuất thiết bị cũ và tiếp tục vào game:",
+            otpCode: otpCode,
+            warningText: "Nếu KHÔNG PHẢI bạn thực hiện yêu cầu này, TUYỆT ĐỐI không chia sẻ mã OTP và hãy đổi mật khẩu tài khoản ngay lập tức."
+        );
+    }
+
     private static string BuildTemplate(
         string subBannerText,
         string titleText,

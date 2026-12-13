@@ -79,6 +79,14 @@ public class User
     [BsonIgnoreIfNull]
     public string? ActiveWebSessionId { get; set; }
 
+    [BsonElement("activeGameDeviceId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveGameDeviceId { get; set; }
+
+    [BsonElement("activeWebDeviceId")]
+    [BsonIgnoreIfNull]
+    public string? ActiveWebDeviceId { get; set; }
+
     [BsonElement("ownedItemKeys")]
     public List<string> OwnedItemKeys { get; set; } = new();
 

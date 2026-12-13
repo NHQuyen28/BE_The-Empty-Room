@@ -176,7 +176,7 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(true);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>())).ReturnsAsync(true);
 
         var (user, token) = await _authService.LoginAsync("valid_user", "Password123!");
 
@@ -186,7 +186,7 @@ public class AuthServiceTests
         Assert.True(user.IsWebOnline);
         Assert.False(user.IsGameOnline);
         Assert.False(string.IsNullOrWhiteSpace(user.ActiveWebSessionId));
-        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>()), Times.Once);
+        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>()), Times.Once);
     }
 
     [Fact]
@@ -206,7 +206,7 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(true);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>())).ReturnsAsync(true);
 
         var (user, token) = await _authService.LoginAsync("valid_user", "Password123!", "game");
 
@@ -215,7 +215,7 @@ public class AuthServiceTests
         Assert.True(user.IsWebOnline);
         Assert.True(user.IsGameOnline);
         Assert.False(string.IsNullOrWhiteSpace(user.ActiveGameSessionId));
-        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>()), Times.Once);
+        _userRepoMock.Verify(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>()), Times.Once);
     }
 
     [Fact]
@@ -234,12 +234,15 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(false);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Web, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>())).ReturnsAsync(false);
 
         var ex = await Assert.ThrowsAsync<AccountAlreadyOnlineException>(() =>
             _authService.LoginAsync("valid_user", "Password123!", "web"));
 
         Assert.Equal(LoginPlatform.Web, ex.Platform);
+        Assert.False(ex.CanTakeover);
+        Assert.False(ex.RequiresOtp);
+        Assert.Null(ex.MaskedEmail);
     }
 
     [Fact]
@@ -258,12 +261,15 @@ public class AuthServiceTests
         };
 
         _userRepoMock.Setup(r => r.GetByUsernameOrEmailAsync("valid_user")).ReturnsAsync(activeUser);
-        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>())).ReturnsAsync(false);
+        _userRepoMock.Setup(r => r.TrySetOnlineAsync("user123", LoginPlatform.Game, It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<TimeSpan?>(), It.IsAny<string?>())).ReturnsAsync(false);
 
         var ex = await Assert.ThrowsAsync<AccountAlreadyOnlineException>(() =>
             _authService.LoginAsync("valid_user", "Password123!", "game"));
 
         Assert.Equal(LoginPlatform.Game, ex.Platform);
+        Assert.True(ex.CanTakeover);
+        Assert.True(ex.RequiresOtp);
+        Assert.Equal("v***@test.com", ex.MaskedEmail);
     }
 
     [Fact]

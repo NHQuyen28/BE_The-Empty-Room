@@ -84,7 +84,7 @@ public class AuthController : ControllerBase
 
         try
         {
-            var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password, request.Platform);
+            var (user, token) = await _authService.LoginAsync(request.UsernameOrEmail, request.Password, request.Platform, request.DeviceId);
             return Ok(ApiResponse<AuthResponse>.Ok(BuildAuthResponse(user, token), "Login successful."));
         }
         catch (ArgumentException ex)
@@ -99,7 +99,10 @@ public class AuthController : ControllerBase
                 ErrorCode = AuthErrorCodes.AlreadyOnline,
                 Message = ex.Message,
                 Errors = new List<string> { ex.Message },
-                Platform = ex.Platform
+                Platform = ex.Platform,
+                CanTakeover = ex.CanTakeover,
+                RequiresOtp = ex.RequiresOtp,
+                MaskedEmail = ex.MaskedEmail
             });
         }
         catch (UserBannedException ex)
@@ -135,6 +138,143 @@ public class AuthController : ControllerBase
             _logger.LogError(ex, "Unexpected error in Login.");
             return StatusCode(StatusCodes.Status500InternalServerError,
                 ApiResponse<object>.Fail("An unexpected error occurred during login."));
+        }
+    }
+
+    /// <summary>
+    /// Request an Email OTP to verify taking over an active "game" session from another device.
+    /// Web-to-Web takeover is intentionally blocked.
+    /// </summary>
+    [HttpPost("request-takeover-otp")]
+    [EnableRateLimiting("otp-limiter")]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> RequestTakeoverOtp([FromBody] RequestTakeoverOtpRequest request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
+        }
+
+        try
+        {
+            var maskedEmail = await _authService.RequestSessionTakeoverOtpAsync(
+                request.UsernameOrEmail,
+                request.Password,
+                request.Platform);
+
+            return Ok(ApiResponse<object>.Ok(
+                new { maskedEmail },
+                $"Mã xác thực đăng nhập đã được gửi đến {maskedEmail}."));
+        }
+        catch (UserBannedException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthBanned,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                BanInfo = ex.BanInfo
+            });
+        }
+        catch (AccountNotVerifiedException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthUnverified,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                RequiresVerification = true,
+                Email = ex.Email,
+                Username = ex.Username
+            });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in RequestTakeoverOtp. TraceId={TraceId}", HttpContext.TraceIdentifier);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred while sending takeover OTP.", errorCode: AuthErrorCodes.InternalServerError, traceId: HttpContext.TraceIdentifier));
+        }
+    }
+
+    /// <summary>
+    /// Confirms the Email OTP to take over an active "game" session, issuing a new JWT and invalidating the old device's session.
+    /// </summary>
+    [HttpPost("confirm-takeover")]
+    [EnableRateLimiting("otp-limiter")]
+    [ProducesResponseType(typeof(ApiResponse<AuthResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(AuthErrorResponse), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> ConfirmTakeover([FromBody] ConfirmTakeoverRequest request)
+    {
+        if (!ModelState.IsValid)
+        {
+            return BadRequest(ApiResponse<object>.Fail("Validation failed.", ExtractModelErrors()));
+        }
+
+        try
+        {
+            var (user, token) = await _authService.ConfirmSessionTakeoverAsync(
+                request.UsernameOrEmail,
+                request.Password,
+                request.OTPCode,
+                request.Platform,
+                request.DeviceId);
+
+            return Ok(ApiResponse<AuthResponse>.Ok(
+                BuildAuthResponse(user, token),
+                "Xác thực thành công. Thiết bị cũ đã bị đăng xuất."));
+        }
+        catch (UserBannedException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthBanned,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                BanInfo = ex.BanInfo
+            });
+        }
+        catch (AccountNotVerifiedException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorResponse
+            {
+                Success = false,
+                ErrorCode = AuthErrorCodes.AuthUnverified,
+                Message = ex.Message,
+                Errors = new List<string> { ex.Message },
+                RequiresVerification = true,
+                Email = ex.Email,
+                Username = ex.Username
+            });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return Unauthorized(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ApiResponse<object>.Fail(ex.Message));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error in ConfirmTakeover. TraceId={TraceId}", HttpContext.TraceIdentifier);
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail("An unexpected error occurred during session takeover.", errorCode: AuthErrorCodes.InternalServerError, traceId: HttpContext.TraceIdentifier));
         }
     }
 
