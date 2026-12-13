@@ -87,6 +87,7 @@ builder.Services.AddCors(options =>
             "http://localhost:5173",
             "https://localhost:5173",
             "http://localhost:3000",
+            "http://localhost:4173",
             "https://fe-the-empty-room.vercel.app",
             "https://fe-the-empty-r-git-6e5e9b-nguyenhuuquyen2810-gmailcoms-projects.vercel.app",
             "https://fe-the-empty-room-2qu2l38y6.vercel.app")
