@@ -30,6 +30,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     public InMemorySsoCodeRepository SsoCodes { get; } = new();
     public InMemoryAdminAuditLogRepository AdminAuditLogs { get; } = new();
     public InMemoryPaymentReconciliationRepository PaymentReconciliations { get; } = new();
+    public InMemoryRewardTicketRepository RewardTickets { get; } = new();
     public InMemoryDatabaseHealthChecker HealthChecker { get; } = new();
     public InMemoryPaymentRepository Payments { get; } = new();
     public InMemorySkinRepository Skins { get; } = new();
@@ -39,7 +40,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
 
     public WebPlatformTestFactory()
     {
-        TransactionRunner = new InMemoryMongoTransactionRunner(Payments, Users, Skins);
+        TransactionRunner = new InMemoryMongoTransactionRunner(Payments, Users, Skins, RewardTickets);
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -84,6 +85,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.RemoveAll<ISsoCodeRepository>();
             services.RemoveAll<IAdminAuditLogRepository>();
             services.RemoveAll<IPaymentReconciliationRepository>();
+            services.RemoveAll<IRewardTicketRepository>();
             services.RemoveAll<IDatabaseHealthChecker>();
             services.RemoveAll<IPaymentRepository>();
             services.RemoveAll<ISkinRepository>();
@@ -97,6 +99,7 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.AddSingleton<ISsoCodeRepository>(SsoCodes);
             services.AddSingleton<IAdminAuditLogRepository>(AdminAuditLogs);
             services.AddSingleton<IPaymentReconciliationRepository>(PaymentReconciliations);
+            services.AddSingleton<IRewardTicketRepository>(RewardTickets);
             services.AddSingleton<IDatabaseHealthChecker>(HealthChecker);
             services.AddSingleton<IPaymentRepository>(Payments);
             services.AddSingleton<ISkinRepository>(Skins);
@@ -559,6 +562,26 @@ public class InMemoryUserRepository : IUserRepository
         u.TotalSpent += spentAmount;
         u.OrderCount++;
         return Task.FromResult(true);
+    }
+
+    public Task<bool> GrantFreeItemKeyAsync(string userId, string itemKey, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(itemKey))
+            return Task.FromResult(false);
+        if (!_store.TryGetValue(userId, out var u)) return Task.FromResult(false);
+
+        lock (u)
+        {
+            u.OwnedItemKeys ??= new List<string>();
+            var normalizedKey = itemKey.Trim().ToLowerInvariant();
+            if (u.OwnedItemKeys.Contains(normalizedKey, StringComparer.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(false);
+            }
+            // Free gift: ONLY add to OwnedItemKeys; NEVER modify TotalSpent or OrderCount.
+            u.OwnedItemKeys.Add(normalizedKey);
+            return Task.FromResult(true);
+        }
     }
 
     internal Dictionary<string, (List<string> Owned, decimal Spent, int Orders)> CreateSnapshot() =>
@@ -1224,6 +1247,7 @@ public class InMemoryMongoTransactionRunner : IMongoTransactionRunner
     private readonly InMemoryPaymentRepository _payments;
     private readonly InMemoryUserRepository _users;
     private readonly InMemorySkinRepository _skins;
+    private readonly InMemoryRewardTicketRepository? _tickets;
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
     public int ExecutionCount { get; private set; }
@@ -1232,11 +1256,13 @@ public class InMemoryMongoTransactionRunner : IMongoTransactionRunner
     public InMemoryMongoTransactionRunner(
         InMemoryPaymentRepository payments,
         InMemoryUserRepository users,
-        InMemorySkinRepository skins)
+        InMemorySkinRepository skins,
+        InMemoryRewardTicketRepository? tickets = null)
     {
         _payments = payments;
         _users = users;
         _skins = skins;
+        _tickets = tickets;
     }
 
     public async Task<T> ExecuteInTransactionAsync<T>(
@@ -1250,6 +1276,7 @@ public class InMemoryMongoTransactionRunner : IMongoTransactionRunner
             var paymentSnap = _payments.CreateSnapshot();
             var userSnap = _users.CreateSnapshot();
             var skinSnap = _skins.CreateSnapshot();
+            var ticketSnap = _tickets?.CreateSnapshot();
 
             try
             {
@@ -1261,6 +1288,7 @@ public class InMemoryMongoTransactionRunner : IMongoTransactionRunner
                 _payments.RestoreSnapshot(paymentSnap);
                 _users.RestoreSnapshot(userSnap);
                 _skins.RestoreSnapshot(skinSnap);
+                if (ticketSnap != null) _tickets!.RestoreSnapshot(ticketSnap);
                 throw;
             }
         }
@@ -1435,5 +1463,206 @@ public class InMemoryDatabaseHealthChecker : IDatabaseHealthChecker
         if (!IsHealthy)
             throw new TimeoutException("Simulated MongoDB ping timeout.");
         return Task.FromResult(true);
+    }
+}
+
+public class InMemoryRewardTicketRepository : IRewardTicketRepository
+{
+    private readonly ConcurrentDictionary<string, RewardTicket> _store = new();
+    private readonly object _lock = new();
+
+    public Task<RewardTicket?> GetByIdAsync(string id)
+    {
+        if (!ObjectId.TryParse(id, out _)) return Task.FromResult<RewardTicket?>(null);
+        return Task.FromResult(_store.TryGetValue(id, out var t) ? t : null);
+    }
+
+    public Task<RewardTicket?> GetByCodeAsync(string code, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return Task.FromResult<RewardTicket?>(null);
+        var normalized = code.Trim().ToUpperInvariant();
+        return Task.FromResult(_store.Values.FirstOrDefault(t => string.Equals(t.Code, normalized, StringComparison.Ordinal)));
+    }
+
+    public Task<RewardTicket?> GetActiveClaimedByUserAsync(string userId, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return Task.FromResult<RewardTicket?>(null);
+        lock (_lock)
+        {
+            var found = _store.Values.FirstOrDefault(t =>
+                string.Equals(t.ClaimedByUserId, userId, StringComparison.Ordinal) &&
+                string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal));
+            return Task.FromResult(found);
+        }
+    }
+
+    public Task<RewardTicket?> TryClaimNextAvailableAsync(string userId, string username)
+    {
+        lock (_lock)
+        {
+            // Enforce partial unique index ux_tickets_active_claimed_by_user
+            if (_store.Values.Any(t =>
+                    string.Equals(t.ClaimedByUserId, userId, StringComparison.Ordinal) &&
+                    string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal)))
+            {
+                throw new TheEmptyRoom.Infrastructure.Exceptions.DuplicateActiveTicketClaimException(
+                    "User already holds an active claimed ticket.");
+            }
+
+            var next = _store.Values
+                .Where(t => string.Equals(t.Status, RewardTicketStatus.Available, StringComparison.Ordinal))
+                .OrderBy(t => t.CreatedAt)
+                .ThenBy(t => t.Id, StringComparer.Ordinal)
+                .FirstOrDefault();
+
+            if (next == null) return Task.FromResult<RewardTicket?>(null);
+
+            next.Status = RewardTicketStatus.Claimed;
+            next.ClaimedByUserId = userId;
+            next.ClaimedByUsername = username;
+            next.ClaimedAt = DateTime.UtcNow;
+            return Task.FromResult<RewardTicket?>(next);
+        }
+    }
+
+    public Task<RewardTicket?> TryMarkRedeemedAsync(
+        string code,
+        string userId,
+        string username,
+        string itemKey,
+        DateTime redeemedAt,
+        IClientSessionHandle? session = null)
+    {
+        var normalizedCode = code.Trim().ToUpperInvariant();
+        var normalizedItemKey = itemKey.Trim().ToLowerInvariant();
+        lock (_lock)
+        {
+            var ticket = _store.Values.FirstOrDefault(t =>
+                string.Equals(t.Code, normalizedCode, StringComparison.Ordinal) &&
+                RewardTicketStatus.RedeemableStatuses.Contains(t.Status, StringComparer.Ordinal));
+
+            if (ticket == null) return Task.FromResult<RewardTicket?>(null);
+
+            ticket.Status = RewardTicketStatus.Redeemed;
+            ticket.RedeemedByUserId = userId;
+            ticket.RedeemedByUsername = username;
+            ticket.RedeemedAt = redeemedAt;
+            ticket.RedeemedItemKey = normalizedItemKey;
+            return Task.FromResult<RewardTicket?>(ticket);
+        }
+    }
+
+    public Task<RewardTicket> InsertAsync(RewardTicket ticket)
+    {
+        lock (_lock)
+        {
+            if (_store.Values.Any(t => string.Equals(t.Code, ticket.Code, StringComparison.Ordinal)))
+            {
+                throw new TheEmptyRoom.Infrastructure.Exceptions.DuplicateTicketCodeException(
+                    $"Ticket code '{ticket.Code}' already exists.");
+            }
+
+            ticket.Id ??= ObjectId.GenerateNewId().ToString();
+            if (ticket.CreatedAt == default) ticket.CreatedAt = DateTime.UtcNow;
+            _store[ticket.Id] = ticket;
+            return Task.FromResult(ticket);
+        }
+    }
+
+    public Task<(List<RewardTicket> Items, long TotalCount)> GetPagedAsync(
+        string? status = null,
+        string? search = null,
+        int page = 1,
+        int limit = 20)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        lock (_lock)
+        {
+            IEnumerable<RewardTicket> q = _store.Values;
+            if (!string.IsNullOrWhiteSpace(status) &&
+                !string.Equals(status.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+            {
+                var normalized = status.Trim().ToUpperInvariant();
+                q = q.Where(t => string.Equals(t.Status, normalized, StringComparison.Ordinal));
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var escaped = System.Text.RegularExpressions.Regex.Escape(search.Trim());
+                var regex = new System.Text.RegularExpressions.Regex(escaped, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                q = q.Where(t =>
+                    (!string.IsNullOrEmpty(t.Code) && regex.IsMatch(t.Code)) ||
+                    (!string.IsNullOrEmpty(t.ClaimedByUsername) && regex.IsMatch(t.ClaimedByUsername)) ||
+                    (!string.IsNullOrEmpty(t.RedeemedByUsername) && regex.IsMatch(t.RedeemedByUsername)));
+            }
+
+            var ordered = q
+                .OrderByDescending(t => t.CreatedAt)
+                .ThenByDescending(t => t.Id, StringComparer.Ordinal)
+                .ToList();
+
+            return Task.FromResult((ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), ordered.LongCount()));
+        }
+    }
+
+    public Task<RewardTicketStatusSummary> GetStatusSummaryAsync()
+    {
+        lock (_lock)
+        {
+            var values = _store.Values.ToList();
+            return Task.FromResult(new RewardTicketStatusSummary
+            {
+                Available = values.Count(t => t.Status == RewardTicketStatus.Available),
+                Claimed = values.Count(t => t.Status == RewardTicketStatus.Claimed),
+                Redeemed = values.Count(t => t.Status == RewardTicketStatus.Redeemed),
+                Revoked = values.Count(t => t.Status == RewardTicketStatus.Revoked)
+            });
+        }
+    }
+
+    public Task<bool> TryRevokeAsync(string id)
+    {
+        if (!ObjectId.TryParse(id, out _)) return Task.FromResult(false);
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(id, out var ticket)) return Task.FromResult(false);
+            if (!RewardTicketStatus.RevocableStatuses.Contains(ticket.Status, StringComparer.Ordinal))
+                return Task.FromResult(false);
+
+            ticket.Status = RewardTicketStatus.Revoked;
+            return Task.FromResult(true);
+        }
+    }
+
+    internal Dictionary<string, (string Status, string? ClaimedByUserId, string? ClaimedByUsername, DateTime? ClaimedAt, string? RedeemedByUserId, string? RedeemedByUsername, DateTime? RedeemedAt, string? RedeemedItemKey)> CreateSnapshot()
+    {
+        lock (_lock)
+        {
+            return _store.ToDictionary(
+                kv => kv.Key,
+                kv => (kv.Value.Status, kv.Value.ClaimedByUserId, kv.Value.ClaimedByUsername, kv.Value.ClaimedAt, kv.Value.RedeemedByUserId, kv.Value.RedeemedByUsername, kv.Value.RedeemedAt, kv.Value.RedeemedItemKey));
+        }
+    }
+
+    internal void RestoreSnapshot(Dictionary<string, (string Status, string? ClaimedByUserId, string? ClaimedByUsername, DateTime? ClaimedAt, string? RedeemedByUserId, string? RedeemedByUsername, DateTime? RedeemedAt, string? RedeemedItemKey)> snapshot)
+    {
+        lock (_lock)
+        {
+            foreach (var (id, state) in snapshot)
+            {
+                if (_store.TryGetValue(id, out var t))
+                {
+                    t.Status = state.Status;
+                    t.ClaimedByUserId = state.ClaimedByUserId;
+                    t.ClaimedByUsername = state.ClaimedByUsername;
+                    t.ClaimedAt = state.ClaimedAt;
+                    t.RedeemedByUserId = state.RedeemedByUserId;
+                    t.RedeemedByUsername = state.RedeemedByUsername;
+                    t.RedeemedAt = state.RedeemedAt;
+                    t.RedeemedItemKey = state.RedeemedItemKey;
+                }
+            }
+        }
     }
 }

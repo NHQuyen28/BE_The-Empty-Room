@@ -63,6 +63,9 @@ public class MongoDbContext
     public IMongoCollection<PaymentReconciliation> PaymentReconciliations =>
         _database.GetCollection<PaymentReconciliation>(_settings.PaymentReconciliationsCollectionName);
 
+    public IMongoCollection<RewardTicket> RewardTickets =>
+        _database.GetCollection<RewardTicket>(_settings.RewardTicketsCollectionName);
+
     public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
@@ -371,6 +374,44 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "PaymentReconciliations index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var ticketCodeKeys = Builders<RewardTicket>.IndexKeys.Ascending(t => t.Code);
+            var ticketActiveClaimedByUserKeys = Builders<RewardTicket>.IndexKeys.Ascending(t => t.ClaimedByUserId);
+            var ticketStatusCreatedIdKeys = Builders<RewardTicket>.IndexKeys
+                .Ascending(t => t.Status)
+                .Ascending(t => t.CreatedAt)
+                .Ascending(t => t.Id);
+            var ticketCreatedIdKeys = Builders<RewardTicket>.IndexKeys
+                .Descending(t => t.CreatedAt)
+                .Descending(t => t.Id);
+
+            RewardTickets.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<RewardTicket>(
+                    ticketCodeKeys,
+                    new CreateIndexOptions { Unique = true, Name = "ux_tickets_code" }),
+                new CreateIndexModel<RewardTicket>(
+                    ticketActiveClaimedByUserKeys,
+                    new CreateIndexOptions<RewardTicket>
+                    {
+                        Unique = true,
+                        Name = "ux_tickets_active_claimed_by_user",
+                        PartialFilterExpression = Builders<RewardTicket>.Filter.Eq(t => t.Status, RewardTicketStatus.Claimed)
+                    }),
+                new CreateIndexModel<RewardTicket>(
+                    ticketStatusCreatedIdKeys,
+                    new CreateIndexOptions { Name = "ix_tickets_status_created_id" }),
+                new CreateIndexModel<RewardTicket>(
+                    ticketCreatedIdKeys,
+                    new CreateIndexOptions { Name = "ix_tickets_created_id" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "RewardTickets index creation skipped or encountered an issue.");
         }
     }
 

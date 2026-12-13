@@ -16,6 +16,8 @@ public static class AdminAuditActions
     public const string CreateNews = "CREATE_NEWS";
     public const string UpdateNews = "UPDATE_NEWS";
     public const string DeleteNews = "DELETE_NEWS";
+    public const string GenerateTickets = "GENERATE_TICKETS";
+    public const string RevokeTicket = "REVOKE_TICKET";
 }
 
 [BsonIgnoreExtraElements]

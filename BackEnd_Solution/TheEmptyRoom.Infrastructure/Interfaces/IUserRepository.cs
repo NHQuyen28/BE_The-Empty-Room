@@ -27,6 +27,7 @@ public interface IUserRepository
     Task<User?> AdminUpdateUserFieldsAsync(string userId, string? role, string? status, string? displayName, string? bio, bool revokeSessions = false);
     Task DeleteAsync(string id);
     Task<bool> AddOwnedItemKeyAsync(string userId, string itemKey, decimal spentAmount = 0, IClientSessionHandle? session = null);
+    Task<bool> GrantFreeItemKeyAsync(string userId, string itemKey, IClientSessionHandle? session = null);
     Task<bool> HasItemAsync(string userId, string itemKey);
     Task<long> EnsureDefaultSkinForAllUsersAsync(string defaultItemKey = DefaultSkins.DefaultCharacterId);
     Task<bool> EnsureUserHasDefaultSkinAsync(User user, string defaultItemKey = DefaultSkins.DefaultCharacterId);

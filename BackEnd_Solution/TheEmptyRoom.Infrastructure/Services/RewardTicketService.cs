@@ -1,0 +1,466 @@
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using MongoDB.Driver;
+using TheEmptyRoom.Infrastructure.Exceptions;
+using TheEmptyRoom.Infrastructure.Interfaces;
+using TheEmptyRoom.Infrastructure.Models;
+
+namespace TheEmptyRoom.Infrastructure.Services;
+
+public static class RewardTicketErrorCodes
+{
+    public const string TicketNotFound = "TICKET_NOT_FOUND";
+    public const string TicketAlreadyUsed = "TICKET_ALREADY_USED";
+    public const string TicketRevoked = "TICKET_REVOKED";
+    public const string TicketItemMismatch = "TICKET_ITEM_MISMATCH";
+    public const string SkinNotAvailable = "SKIN_NOT_AVAILABLE";
+    public const string ItemAlreadyOwned = "ITEM_ALREADY_OWNED";
+    public const string TicketAlreadyTerminal = "TICKET_ALREADY_TERMINAL";
+    public const string InvalidQuantity = "TICKET_INVALID_QUANTITY";
+    public const string UserNotFound = "USER_NOT_FOUND";
+}
+
+public class RewardTicketService : IRewardTicketService
+{
+    // Unambiguous readable alphabet (excludes 0, O, 1, I, L)
+    internal const string CodeAlphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+    private readonly IRewardTicketRepository _ticketRepository;
+    private readonly IUserRepository _userRepository;
+    private readonly ISkinRepository _skinRepository;
+    private readonly IMongoTransactionRunner _transactionRunner;
+    private readonly IAdminAuditLogRepository? _auditLogRepository;
+    private readonly ILogger<RewardTicketService> _logger;
+
+    public RewardTicketService(
+        IRewardTicketRepository ticketRepository,
+        IUserRepository userRepository,
+        ISkinRepository skinRepository,
+        IMongoTransactionRunner transactionRunner,
+        ILogger<RewardTicketService> logger,
+        IAdminAuditLogRepository? auditLogRepository = null)
+    {
+        _ticketRepository = ticketRepository;
+        _userRepository = userRepository;
+        _skinRepository = skinRepository;
+        _transactionRunner = transactionRunner;
+        _logger = logger;
+        _auditLogRepository = auditLogRepository;
+    }
+
+    internal static string GenerateTicketCode() =>
+        $"{GenerateSegment(4)}-{GenerateSegment(4)}";
+
+    private static string GenerateSegment(int length)
+    {
+        Span<char> chars = stackalloc char[length];
+        for (var i = 0; i < length; i++)
+        {
+            chars[i] = CodeAlphabet[RandomNumberGenerator.GetInt32(CodeAlphabet.Length)];
+        }
+        return new string(chars);
+    }
+
+    public async Task<RewardTicketClaimResult> ClaimTicketAsync(string userId, string username)
+    {
+        // Case 1: User already holds an active unused (CLAIMED) ticket
+        var existing = await _ticketRepository.GetActiveClaimedByUserAsync(userId);
+        if (existing is not null)
+        {
+            return new RewardTicketClaimResult
+            {
+                Status = "HAS_UNUSED_KEY",
+                Code = existing.Code
+            };
+        }
+
+        // Case 2: Atomically claim the oldest AVAILABLE ticket (FIFO)
+        try
+        {
+            var claimed = await _ticketRepository.TryClaimNextAvailableAsync(userId, username);
+            if (claimed is null)
+            {
+                return new RewardTicketClaimResult
+                {
+                    Status = "OUT_OF_STOCK",
+                    Code = null
+                };
+            }
+
+            _logger.LogInformation("User {UserId} claimed reward ticket {Code}.", userId, claimed.Code);
+            return new RewardTicketClaimResult
+            {
+                Status = "CLAIMED",
+                Code = claimed.Code
+            };
+        }
+        catch (DuplicateActiveTicketClaimException)
+        {
+            // Parallel claim race from the SAME user hit ux_tickets_active_claimed_by_user:
+            // safely return their existing active ticket instead of HTTP 500.
+            var racedExisting = await _ticketRepository.GetActiveClaimedByUserAsync(userId);
+            if (racedExisting is not null)
+            {
+                return new RewardTicketClaimResult
+                {
+                    Status = "HAS_UNUSED_KEY",
+                    Code = racedExisting.Code
+                };
+            }
+
+            return new RewardTicketClaimResult
+            {
+                Status = "OUT_OF_STOCK",
+                Code = null
+            };
+        }
+    }
+
+    public async Task<RewardTicketMyKeyResult> GetMyKeyAsync(string userId)
+    {
+        var existing = await _ticketRepository.GetActiveClaimedByUserAsync(userId);
+        if (existing is null)
+        {
+            return new RewardTicketMyKeyResult
+            {
+                HasKey = false,
+                Status = "NO_KEY",
+                Code = null
+            };
+        }
+
+        return new RewardTicketMyKeyResult
+        {
+            HasKey = true,
+            Status = "HAS_UNUSED_KEY",
+            Code = existing.Code,
+            ClaimedAt = existing.ClaimedAt,
+            TargetItemKey = existing.TargetItemKey
+        };
+    }
+
+    public async Task<RewardTicketRedeemResult> RedeemTicketAsync(
+        string userId,
+        string username,
+        string code,
+        string? itemKey)
+    {
+        var normalizedCode = (code ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(normalizedCode))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.TicketNotFound,
+                "Mã quà tặng không được để trống.");
+        }
+
+        var requestedItemKey = string.IsNullOrWhiteSpace(itemKey)
+            ? null
+            : itemKey.Trim().ToLowerInvariant();
+
+        async Task<RewardTicketRedeemResult> ExecuteRedeemAsync(IClientSessionHandle? session, CancellationToken _)
+        {
+            var ticket = await _ticketRepository.GetByCodeAsync(normalizedCode, session);
+            if (ticket is null)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status404NotFound,
+                    RewardTicketErrorCodes.TicketNotFound,
+                    "Mã quà tặng không tồn tại.");
+            }
+
+            if (string.Equals(ticket.Status, RewardTicketStatus.Redeemed, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.TicketAlreadyUsed,
+                    "Mã quà tặng này đã được sử dụng.");
+            }
+
+            if (string.Equals(ticket.Status, RewardTicketStatus.Revoked, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.TicketRevoked,
+                    "Mã quà tặng này đã bị thu hồi và không còn hiệu lực.");
+            }
+
+            // Determine target itemKey
+            string resolvedItemKey;
+            if (!string.IsNullOrWhiteSpace(ticket.TargetItemKey))
+            {
+                var restrictedTarget = ticket.TargetItemKey.Trim().ToLowerInvariant();
+                if (!string.IsNullOrWhiteSpace(requestedItemKey) &&
+                    !string.Equals(requestedItemKey, restrictedTarget, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new RewardTicketException(
+                        StatusCodes.Status400BadRequest,
+                        RewardTicketErrorCodes.TicketItemMismatch,
+                        $"Mã quà tặng này chỉ áp dụng cho trang phục '{restrictedTarget}'.");
+                }
+                resolvedItemKey = restrictedTarget;
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(requestedItemKey))
+                {
+                    throw new RewardTicketException(
+                        StatusCodes.Status400BadRequest,
+                        RewardTicketErrorCodes.SkinNotAvailable,
+                        "Vui lòng chọn trang phục muốn đổi.");
+                }
+                resolvedItemKey = requestedItemKey;
+            }
+
+            if (string.Equals(resolvedItemKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.SkinNotAvailable,
+                    $"Không thể dùng mã quà tặng để đổi trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.");
+            }
+
+            var skin = await _skinRepository.GetByKeyAsync(resolvedItemKey, session);
+            if (skin is null || !skin.IsActiveForPurchase())
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.SkinNotAvailable,
+                    $"Trang phục '{resolvedItemKey}' không tồn tại hoặc hiện không khả dụng trong cửa hàng.");
+            }
+
+            var canonicalItemKey = skin.ItemKey.Trim().ToLowerInvariant();
+            var user = await _userRepository.GetByIdAsync(userId, session);
+            if (user is null)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status404NotFound,
+                    RewardTicketErrorCodes.UserNotFound,
+                    "Không tìm thấy tài khoản người dùng.");
+            }
+
+            if (user.OwnedItemKeys != null &&
+                user.OwnedItemKeys.Contains(canonicalItemKey, StringComparer.OrdinalIgnoreCase))
+            {
+                // Do NOT consume ticket when user already owns the character!
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.ItemAlreadyOwned,
+                    $"Bạn đã sở hữu trang phục '{skin.Name}'. Mã quà tặng của bạn vẫn được giữ nguyên.");
+            }
+
+            // Step 1 (Atomic): transition ticket AVAILABLE/CLAIMED -> REDEEMED (never deleted)
+            var redeemedAt = DateTime.UtcNow;
+            var redeemedTicket = await _ticketRepository.TryMarkRedeemedAsync(
+                normalizedCode, userId, username, canonicalItemKey, redeemedAt, session);
+            if (redeemedTicket is null)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.TicketAlreadyUsed,
+                    "Mã quà tặng này vừa được sử dụng bởi một yêu cầu khác.");
+            }
+
+            // Step 2 (Atomic): add itemKey to User.OwnedItemKeys ONLY (never touch TotalSpent, OrderCount, or Skin.Revenue)
+            var granted = await _userRepository.GrantFreeItemKeyAsync(userId, canonicalItemKey, session);
+            if (!granted)
+            {
+                // Abort transaction so ticket is rolled back to its prior unclaimed/claimed state.
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.ItemAlreadyOwned,
+                    $"Bạn đã sở hữu trang phục '{skin.Name}'. Mã quà tặng không bị tiêu thụ.");
+            }
+
+            var refreshedUser = await _userRepository.GetByIdAsync(userId, session);
+            var ownedKeys = refreshedUser?.OwnedItemKeys ?? new List<string> { canonicalItemKey };
+
+            return new RewardTicketRedeemResult
+            {
+                Code = redeemedTicket.Code,
+                ItemKey = canonicalItemKey,
+                RedeemedAt = redeemedAt,
+                OwnedItemKeys = ownedKeys
+            };
+        }
+
+        var result = await _transactionRunner.ExecuteInTransactionAsync(ExecuteRedeemAsync);
+
+        _logger.LogInformation(
+            "User {UserId} redeemed reward ticket {Code} for free item '{ItemKey}'.",
+            userId, result.Code, result.ItemKey);
+
+        return result;
+    }
+
+    public async Task<RewardTicketGenerateResult> GenerateTicketsAsync(
+        string adminId,
+        string adminUsername,
+        int quantity,
+        string? targetItemKey,
+        string? note)
+    {
+        if (quantity < 1 || quantity > 500)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.InvalidQuantity,
+                "Số lượng mã tạo mỗi lần phải nằm trong khoảng từ 1 đến 500.");
+        }
+
+        string? normalizedTargetKey = null;
+        if (!string.IsNullOrWhiteSpace(targetItemKey))
+        {
+            normalizedTargetKey = targetItemKey.Trim().ToLowerInvariant();
+            if (string.Equals(normalizedTargetKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.SkinNotAvailable,
+                    $"Không thể tạo mã quà tặng chỉ định cho trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.");
+            }
+
+            var skin = await _skinRepository.GetByKeyAsync(normalizedTargetKey);
+            if (skin is null)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.SkinNotAvailable,
+                    $"Trang phục chỉ định '{normalizedTargetKey}' không tồn tại trong cửa hàng.");
+            }
+
+            normalizedTargetKey = skin.ItemKey.Trim().ToLowerInvariant();
+        }
+
+        var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+        var batchId = $"BATCH-{DateTime.UtcNow:yyyyMMddHHmmss}-{GenerateSegment(4)}";
+        var createdCodes = new List<string>(quantity);
+
+        const int maxRetriesPerTicket = 10;
+        for (var i = 0; i < quantity; i++)
+        {
+            var inserted = false;
+            for (var attempt = 0; attempt < maxRetriesPerTicket; attempt++)
+            {
+                var code = GenerateTicketCode();
+                var ticket = new RewardTicket
+                {
+                    Code = code,
+                    Status = RewardTicketStatus.Available,
+                    TargetItemKey = normalizedTargetKey,
+                    BatchId = batchId,
+                    Note = cleanNote,
+                    CreatedByAdminId = adminId,
+                    CreatedAt = DateTime.UtcNow
+                };
+
+                try
+                {
+                    await _ticketRepository.InsertAsync(ticket);
+                    createdCodes.Add(code);
+                    inserted = true;
+                    break;
+                }
+                catch (DuplicateTicketCodeException)
+                {
+                    _logger.LogWarning("Duplicate ticket code collision on attempt {Attempt}/{Max}; regenerating.", attempt + 1, maxRetriesPerTicket);
+                }
+            }
+
+            if (!inserted)
+            {
+                throw new InvalidOperationException("Không thể sinh đủ mã quà tặng duy nhất. Vui lòng thử lại.");
+            }
+        }
+
+        if (_auditLogRepository != null)
+        {
+            await _auditLogRepository.CreateAsync(new AdminAuditLog
+            {
+                AdminId = adminId,
+                AdminUsername = adminUsername,
+                Action = AdminAuditActions.GenerateTickets,
+                TargetUserId = batchId,
+                Details = $"quantity={quantity}; targetItemKey={normalizedTargetKey ?? "any"}; note={cleanNote ?? "n/a"}",
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        _logger.LogInformation(
+            "Admin {AdminId} generated {Quantity} reward ticket(s) in batch {BatchId} (target={TargetItemKey}).",
+            adminId, quantity, batchId, normalizedTargetKey ?? "any");
+
+        return new RewardTicketGenerateResult
+        {
+            Quantity = createdCodes.Count,
+            BatchId = batchId,
+            TargetItemKey = normalizedTargetKey,
+            Note = cleanNote,
+            Codes = createdCodes
+        };
+    }
+
+    public async Task<RewardTicketAdminPageResult> GetAdminTicketsAsync(
+        string? status,
+        string? search,
+        int page,
+        int limit)
+    {
+        var safePage = page < 1 ? 1 : page;
+        var safeLimit = limit < 1 ? 20 : Math.Min(limit, 100);
+
+        var (items, totalCount) = await _ticketRepository.GetPagedAsync(status, search, safePage, safeLimit);
+        var summary = await _ticketRepository.GetStatusSummaryAsync();
+
+        return new RewardTicketAdminPageResult
+        {
+            Items = items,
+            TotalItems = totalCount,
+            Page = safePage,
+            Limit = safeLimit,
+            Summary = summary
+        };
+    }
+
+    public async Task<RewardTicket> RevokeTicketAsync(string adminId, string adminUsername, string ticketId)
+    {
+        var ticket = await _ticketRepository.GetByIdAsync(ticketId);
+        if (ticket is null)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status404NotFound,
+                RewardTicketErrorCodes.TicketNotFound,
+                $"Không tìm thấy mã quà tặng với ID '{ticketId}'.");
+        }
+
+        var previousStatus = ticket.Status;
+        var revoked = await _ticketRepository.TryRevokeAsync(ticketId);
+        if (!revoked)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status409Conflict,
+                RewardTicketErrorCodes.TicketAlreadyTerminal,
+                $"Mã quà tặng '{ticket.Code}' đang ở trạng thái '{ticket.Status}' và không thể thu hồi.");
+        }
+
+        ticket.Status = RewardTicketStatus.Revoked;
+
+        if (_auditLogRepository != null)
+        {
+            await _auditLogRepository.CreateAsync(new AdminAuditLog
+            {
+                AdminId = adminId,
+                AdminUsername = adminUsername,
+                Action = AdminAuditActions.RevokeTicket,
+                TargetUserId = ticketId,
+                Details = $"code={ticket.Code}; previousStatus={previousStatus}",
+                CreatedAt = DateTime.UtcNow
+            });
+        }
+
+        _logger.LogInformation("Admin {AdminId} revoked reward ticket {Code} (previousStatus={PreviousStatus}).", adminId, ticket.Code, previousStatus);
+        return ticket;
+    }
+}
+

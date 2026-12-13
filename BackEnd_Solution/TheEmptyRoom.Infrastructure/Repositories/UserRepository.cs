@@ -456,6 +456,29 @@ public class UserRepository : IUserRepository
         return result.MatchedCount > 0;
     }
 
+    /// <summary>
+    /// Atomically grants a free reward item to User.OwnedItemKeys without modifying TotalSpent or OrderCount.
+    /// Returns false if user does not exist or already owns the item (case-insensitive).
+    /// </summary>
+    public async Task<bool> GrantFreeItemKeyAsync(string userId, string itemKey, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(itemKey))
+            return false;
+
+        var normalizedKey = itemKey.Trim().ToLowerInvariant();
+        var filter = Builders<User>.Filter.And(
+            Builders<User>.Filter.Eq(u => u.Id, userId),
+            Builders<User>.Filter.Not(Builders<User>.Filter.Regex("ownedItemKeys", ExactCaseInsensitiveRegex(normalizedKey)))
+        );
+        var update = Builders<User>.Update.AddToSet(u => u.OwnedItemKeys, normalizedKey);
+
+        var result = session is not null
+            ? await _context.Users.UpdateOneAsync(session, filter, update)
+            : await _context.Users.UpdateOneAsync(filter, update);
+
+        return result.ModifiedCount > 0;
+    }
+
     public async Task<bool> HasItemAsync(string userId, string itemKey)
     {
         if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(itemKey))

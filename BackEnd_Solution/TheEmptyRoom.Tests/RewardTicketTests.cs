@@ -1,0 +1,389 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging.Abstractions;
+using TheEmptyRoom.CoreAPI.DTOs.Requests;
+using TheEmptyRoom.CoreAPI.DTOs.Responses;
+using TheEmptyRoom.Infrastructure.Models;
+using TheEmptyRoom.Infrastructure.Services;
+using Xunit;
+
+namespace TheEmptyRoom.Tests;
+
+/// <summary>
+/// Comprehensive Unit, Integration, Concurrency (Race Condition), and Security tests for the Reward Ticket module.
+/// </summary>
+public class RewardTicketTests
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly Regex TicketCodeRegex = new(@"^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$", RegexOptions.Compiled);
+
+    private static async Task<string> LoginAndGetTokenAsync(HttpClient client, string username, string password)
+    {
+        var resp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest
+        {
+            UsernameOrEmail = username,
+            Password = password,
+            Platform = "web"
+        });
+        resp.EnsureSuccessStatusCode();
+        var body = await resp.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>(JsonOpts);
+        return body!.Data!.Token!;
+    }
+
+    private static HttpRequestMessage Authorized(HttpMethod method, string url, string token, object? body = null)
+    {
+        var req = new HttpRequestMessage(method, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body is not null) req.Content = JsonContent.Create(body);
+        return req;
+    }
+
+    [Fact]
+    public void CsprngCodeGenerator_ProducesReadableFormatWithoutAmbiguousCharacters()
+    {
+        var generated = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < 200; i++)
+        {
+            var code = RewardTicketService.GenerateTicketCode();
+            Assert.Matches(TicketCodeRegex, code);
+            Assert.DoesNotContain('0', code);
+            Assert.DoesNotContain('O', code);
+            Assert.DoesNotContain('1', code);
+            Assert.DoesNotContain('I', code);
+            Assert.DoesNotContain('L', code);
+            generated.Add(code);
+        }
+
+        Assert.Equal(200, generated.Count);
+    }
+
+    [Fact]
+    public async Task AdminGenerateAndListAndRevoke_EnforcesValidationAuditLogSummaryAndAuth()
+    {
+        using var factory = new WebPlatformTestFactory();
+        factory.SeedUser("admin_tk", "atk@ter.com", "AdminPass123!", role: "admin");
+        factory.SeedUser("player_tk", "ptk@ter.com", "Password123!", role: "user");
+        factory.SeedSkin("aria", "Aria", price: 79000m, status: "active");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin_tk", "AdminPass123!");
+        var playerToken = await LoginAndGetTokenAsync(client, "player_tk", "Password123!");
+
+        // 1. Authorization guards: unauthenticated -> 401, non-admin -> 403
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/admin/tickets/generate", new GenerateTicketsRequest { Quantity = 5 })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", playerToken, new GenerateTicketsRequest { Quantity = 5 }))).StatusCode);
+
+        // 2. Validation guards: quantity 0 / 501, targetItemKey="kane" / unknown skin -> 400
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 0 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 501 }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2, TargetItemKey = "kane" }))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2, TargetItemKey = "ghost_missing" }))).StatusCode);
+
+        // 3. Valid generation of 3 tickets -> 201 Created, persisted immediately as AVAILABLE, AuditLog recorded
+        var genRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest
+        {
+            Quantity = 3,
+            TargetItemKey = "aria",
+            Note = "Launch [Batch 1]"
+        }));
+        Assert.Equal(HttpStatusCode.Created, genRes.StatusCode);
+        var genBody = await genRes.Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
+        Assert.Equal(3, genBody!.Data!.Quantity);
+        Assert.Equal(3, genBody.Data.Codes.Count);
+        Assert.All(genBody.Data.Codes, c => Assert.Matches(TicketCodeRegex, c));
+
+        // 4. Admin list + summary + Regex.Escape safe search
+        var listRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/admin/tickets?status=AVAILABLE&page=1&limit=10", adminToken));
+        Assert.Equal(HttpStatusCode.OK, listRes.StatusCode);
+        var listBody = await listRes.Content.ReadFromJsonAsync<ApiResponse<AdminTicketsListResponse>>(JsonOpts);
+        Assert.Equal(3, listBody!.Data!.TotalItems);
+        Assert.Equal(3, listBody.Data.Summary.Available);
+        Assert.Equal(3, listBody.Data.Summary.Total);
+
+        var regexSafeRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/admin/tickets?search=[invalid-regex(", adminToken));
+        Assert.Equal(HttpStatusCode.OK, regexSafeRes.StatusCode);
+
+        // 5. Revoke an AVAILABLE ticket -> 200 OK; revoking again -> 409 TICKET_ALREADY_TERMINAL; unknown ID -> 404
+        var firstTicketId = listBody.Data.Items[0].Id;
+        var revokeOk = await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{firstTicketId}/revoke", adminToken));
+        Assert.Equal(HttpStatusCode.OK, revokeOk.StatusCode);
+
+        var revokeAgain = await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{firstTicketId}/revoke", adminToken));
+        Assert.Equal(HttpStatusCode.Conflict, revokeAgain.StatusCode);
+        var revokeAgainBody = await revokeAgain.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts);
+        Assert.Equal(RewardTicketErrorCodes.TicketAlreadyTerminal, revokeAgainBody!.ErrorCode);
+
+        var revokeMissing = await client.SendAsync(Authorized(HttpMethod.Patch, "/api/admin/tickets/507f1f77bcf86cd799439011/revoke", adminToken));
+        Assert.Equal(HttpStatusCode.NotFound, revokeMissing.StatusCode);
+
+        // Verify AuditLogs written for GENERATE_TICKETS & REVOKE_TICKET
+        var logs = await factory.AdminAuditLogs.GetRecentAsync();
+        Assert.Contains(logs, l => l.Action == AdminAuditActions.GenerateTickets);
+        Assert.Contains(logs, l => l.Action == AdminAuditActions.RevokeTicket && l.TargetUserId == firstTicketId);
+    }
+
+    [Fact]
+    public async Task EndToEndClaimMyKeyAndRedeem_GrantsFreeSkinWithoutTouchingRevenueOrOrderCount_AndPreservesRedeemedTicket()
+    {
+        using var factory = new WebPlatformTestFactory();
+        factory.SeedUser("admin_e2e", "ae2e@ter.com", "AdminPass123!", role: "admin");
+        var player = factory.SeedUser("hero_e2e", "he2e@ter.com", "Password123!");
+        var ariaSkin = factory.SeedSkin("aria", "Aria", price: 99000m, status: "active");
+        factory.SeedSkin("hidden_boss", "Hidden Boss", price: 99000m, status: "hidden");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin_e2e", "AdminPass123!");
+        var playerToken = await LoginAndGetTokenAsync(client, "hero_e2e", "Password123!");
+
+        // Unauthenticated calls to /api/tickets/* rejected with 401
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsync("/api/tickets/claim", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/tickets/my-key")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/tickets/redeem", new RedeemTicketRequest { Code = "ABCD-EFGH", ItemKey = "aria" })).StatusCode);
+
+        // Before any keys exist: my-key -> NO_KEY, claim -> OUT_OF_STOCK
+        var myKeyEmpty = await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/tickets/my-key", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<MyTicketKeyResponse>>(JsonOpts);
+        Assert.False(myKeyEmpty!.Data!.HasKey);
+        Assert.Equal("NO_KEY", myKeyEmpty.Data.Status);
+
+        var outOfStock = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<ClaimTicketResponse>>(JsonOpts);
+        Assert.Equal("OUT_OF_STOCK", outOfStock!.Data!.Status);
+        Assert.Null(outOfStock.Data.Code);
+
+        // Admin generates 2 wildcard tickets (FIFO order)
+        var genBody = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2 })))
+            .Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
+        var firstCode = genBody!.Data!.Codes[0];
+
+        // Claim #1 -> CLAIMED (oldest FIFO ticket)
+        var claim1 = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<ClaimTicketResponse>>(JsonOpts);
+        Assert.Equal("CLAIMED", claim1!.Data!.Status);
+        Assert.Equal(firstCode, claim1.Data.Code);
+
+        // Claim #2 by same user -> HAS_UNUSED_KEY with the exact same code
+        var claim2 = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<ClaimTicketResponse>>(JsonOpts);
+        Assert.Equal("HAS_UNUSED_KEY", claim2!.Data!.Status);
+        Assert.Equal(firstCode, claim2.Data.Code);
+
+        // GET /api/tickets/my-key -> HasKey = true, same code
+        var myKeyActive = await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/tickets/my-key", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<MyTicketKeyResponse>>(JsonOpts);
+        Assert.True(myKeyActive!.Data!.HasKey);
+        Assert.Equal("HAS_UNUSED_KEY", myKeyActive.Data.Status);
+        Assert.Equal(firstCode, myKeyActive.Data.Code);
+
+        // Guard: attempting to redeem for hidden skin or "kane" fails WITHOUT consuming ticket
+        var hiddenRedeem = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", playerToken, new RedeemTicketRequest { Code = firstCode, ItemKey = "hidden_boss" }));
+        Assert.Equal(HttpStatusCode.BadRequest, hiddenRedeem.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.SkinNotAvailable, (await hiddenRedeem.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        var kaneRedeem = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", playerToken, new RedeemTicketRequest { Code = firstCode, ItemKey = "kane" }));
+        Assert.Equal(HttpStatusCode.BadRequest, kaneRedeem.StatusCode);
+
+        // Ticket is still CLAIMED after failed attempts
+        Assert.Equal(RewardTicketStatus.Claimed, (await factory.RewardTickets.GetByCodeAsync(firstCode))!.Status);
+
+        // Happy-path redeem (lowercase input normalized cleanly)
+        var redeemRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", playerToken, new RedeemTicketRequest
+        {
+            Code = $"  {firstCode.ToLowerInvariant()}  ",
+            ItemKey = "  ARIA "
+        }));
+        Assert.Equal(HttpStatusCode.OK, redeemRes.StatusCode);
+        var redeemBody = await redeemRes.Content.ReadFromJsonAsync<ApiResponse<RedeemTicketResponse>>(JsonOpts);
+        Assert.Equal(firstCode, redeemBody!.Data!.Code);
+        Assert.Equal("aria", redeemBody.Data.ItemKey);
+        Assert.Contains("aria", redeemBody.Data.OwnedItemKeys);
+
+        // CRITICAL financial invariant: TotalSpent, OrderCount, Skin.SalesCount, Skin.Revenue MUST remain 0!
+        var storedUser = await factory.Users.GetByIdAsync(player.Id!);
+        var storedSkin = await factory.Skins.GetByIdAsync(ariaSkin.Id!);
+        Assert.Contains("aria", storedUser!.OwnedItemKeys);
+        Assert.Equal(0m, storedUser.TotalSpent);
+        Assert.Equal(0, storedUser.OrderCount);
+        Assert.Equal(0, storedSkin!.SalesCount);
+        Assert.Equal(0m, storedSkin.Revenue);
+
+        // Ticket is NEVER deleted: remains in DB as REDEEMED with full audit trail
+        var redeemedTicket = await factory.RewardTickets.GetByCodeAsync(firstCode);
+        Assert.NotNull(redeemedTicket);
+        Assert.Equal(RewardTicketStatus.Redeemed, redeemedTicket!.Status);
+        Assert.Equal(player.Id, redeemedTicket.RedeemedByUserId);
+        Assert.Equal("hero_e2e", redeemedTicket.RedeemedByUsername);
+        Assert.Equal("aria", redeemedTicket.RedeemedItemKey);
+        Assert.NotNull(redeemedTicket.RedeemedAt);
+
+        // GET /api/tickets/my-key now returns NO_KEY
+        var myKeyAfter = await (await client.SendAsync(Authorized(HttpMethod.Get, "/api/tickets/my-key", playerToken)))
+            .Content.ReadFromJsonAsync<ApiResponse<MyTicketKeyResponse>>(JsonOpts);
+        Assert.False(myKeyAfter!.Data!.HasKey);
+        Assert.Equal("NO_KEY", myKeyAfter.Data.Status);
+
+        // Reusing the same code returns 409 TICKET_ALREADY_USED
+        var reuseRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", playerToken, new RedeemTicketRequest { Code = firstCode, ItemKey = "aria" }));
+        Assert.Equal(HttpStatusCode.Conflict, reuseRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.TicketAlreadyUsed, (await reuseRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+    }
+
+    [Fact]
+    public async Task RedeemGuards_RejectAlreadyOwnedWithoutConsumingTicket_AndEnforceTargetItemKeyAndRevoked()
+    {
+        using var factory = new WebPlatformTestFactory();
+        factory.SeedUser("admin_g", "ag@ter.com", "AdminPass123!", role: "admin");
+        factory.SeedUser("owner_g", "og@ter.com", "Password123!", ownedItems: new List<string> { "kane", "aria" });
+        factory.SeedSkin("aria", "Aria", price: 50000m, status: "active");
+        factory.SeedSkin("soldier", "Soldier", price: 60000m, status: "active");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin_g", "AdminPass123!");
+        var ownerToken = await LoginAndGetTokenAsync(client, "owner_g", "Password123!");
+
+        // Generate 2 tickets targeted strictly to "aria"
+        var genBody = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest
+        {
+            Quantity = 2,
+            TargetItemKey = "aria"
+        }))).Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
+        var code1 = genBody!.Data!.Codes[0];
+        var code2 = genBody.Data.Codes[1];
+
+        // 1. Wrong target item -> 400 TICKET_ITEM_MISMATCH (ticket stays AVAILABLE)
+        var mismatch = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "soldier" }));
+        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.TicketItemMismatch, (await mismatch.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+        Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(code1))!.Status);
+
+        // 2. Already owned item -> 409 ITEM_ALREADY_OWNED and ticket MUST NOT be consumed!
+        var ownedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "aria" }));
+        Assert.Equal(HttpStatusCode.Conflict, ownedRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.ItemAlreadyOwned, (await ownedRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+        Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(code1))!.Status);
+
+        // 3. Revoked ticket -> 400 TICKET_REVOKED
+        var ticket2 = await factory.RewardTickets.GetByCodeAsync(code2);
+        await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{ticket2!.Id}/revoke", adminToken));
+        var revokedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code2, ItemKey = "aria" }));
+        Assert.Equal(HttpStatusCode.BadRequest, revokedRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.TicketRevoked, (await revokedRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        // 4. Non-existent ticket -> 404 TICKET_NOT_FOUND
+        var missingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = "ZZZZ-ZZZZ", ItemKey = "aria" }));
+        Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.TicketNotFound, (await missingRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+    }
+
+    // [Race Condition 1] 20 concurrent users racing for the LAST available ticket -> exact 1 CLAIMED, 19 OUT_OF_STOCK
+    [Fact]
+    public async Task RaceCondition_TwentyUsersClaimLastTicket_ExactlyOneWins()
+    {
+        var ticketRepo = new InMemoryRewardTicketRepository();
+        var userRepo = new InMemoryUserRepository();
+        var skinRepo = new InMemorySkinRepository();
+        var payRepo = new InMemoryPaymentRepository();
+        var txRunner = new InMemoryMongoTransactionRunner(payRepo, userRepo, skinRepo, ticketRepo);
+
+        var service = new RewardTicketService(ticketRepo, userRepo, skinRepo, txRunner, NullLogger<RewardTicketService>.Instance);
+        await service.GenerateTicketsAsync("admin1", "admin", quantity: 1, targetItemKey: null, note: "Last Ticket");
+
+        var tasks = Enumerable.Range(1, 20)
+            .Select(i => Task.Run(() => service.ClaimTicketAsync($"user_{i}", $"player_{i}")))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, results.Count(r => r.Status == "CLAIMED" && !string.IsNullOrEmpty(r.Code)));
+        Assert.Equal(19, results.Count(r => r.Status == "OUT_OF_STOCK" && r.Code == null));
+    }
+
+    // [Race Condition 2] 1 user spamming 10 concurrent claim requests when 10 tickets exist -> receives ONLY 1 ticket, zero 500s
+    [Fact]
+    public async Task RaceCondition_SingleUserSpamsConcurrentClaims_ReceivesAtMostOneKeyAndZeroErrors()
+    {
+        var ticketRepo = new InMemoryRewardTicketRepository();
+        var userRepo = new InMemoryUserRepository();
+        var skinRepo = new InMemorySkinRepository();
+        var payRepo = new InMemoryPaymentRepository();
+        var txRunner = new InMemoryMongoTransactionRunner(payRepo, userRepo, skinRepo, ticketRepo);
+
+        var service = new RewardTicketService(ticketRepo, userRepo, skinRepo, txRunner, NullLogger<RewardTicketService>.Instance);
+        await service.GenerateTicketsAsync("admin1", "admin", quantity: 10, targetItemKey: null, note: "Spam Pool");
+
+        var tasks = Enumerable.Range(1, 10)
+            .Select(_ => Task.Run(() => service.ClaimTicketAsync("spammer_1", "spammer")))
+            .ToArray();
+        var results = await Task.WhenAll(tasks);
+
+        // Every response returns the exact same single ticket code (1 CLAIMED + 9 HAS_UNUSED_KEY)
+        var distinctCodes = results.Select(r => r.Code).Distinct().ToList();
+        Assert.Single(distinctCodes);
+        Assert.NotNull(distinctCodes[0]);
+
+        var summary = await ticketRepo.GetStatusSummaryAsync();
+        Assert.Equal(1, summary.Claimed);
+        Assert.Equal(9, summary.Available);
+    }
+
+    // [Race Condition 3] 2 different users concurrently redeeming the exact same code -> exact 1 succeeds, 1 gets 409 TICKET_ALREADY_USED
+    [Fact]
+    public async Task RaceCondition_TwoUsersRedeemSameCodeConcurrently_ExactlyOneSucceeds()
+    {
+        using var factory = new WebPlatformTestFactory();
+        factory.SeedUser("admin_rc", "arc@ter.com", "AdminPass123!", role: "admin");
+        var u1 = factory.SeedUser("racer_1", "r1@ter.com", "Password123!");
+        var u2 = factory.SeedUser("racer_2", "r2@ter.com", "Password123!");
+        factory.SeedSkin("vanguard", "Vanguard", price: 80000m, status: "active");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, "admin_rc", "AdminPass123!");
+        var t1 = await LoginAndGetTokenAsync(client, "racer_1", "Password123!");
+        var t2 = await LoginAndGetTokenAsync(client, "racer_2", "Password123!");
+
+        var genBody = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 1 })))
+            .Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
+        var sharedCode = genBody!.Data!.Codes[0];
+
+        var task1 = client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", t1, new RedeemTicketRequest { Code = sharedCode, ItemKey = "vanguard" }));
+        var task2 = client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", t2, new RedeemTicketRequest { Code = sharedCode, ItemKey = "vanguard" }));
+
+        var responses = await Task.WhenAll(task1, task2);
+        var statusCodes = responses.Select(r => r.StatusCode).ToList();
+
+        Assert.Equal(1, statusCodes.Count(s => s == HttpStatusCode.OK));
+        Assert.Equal(1, statusCodes.Count(s => s == HttpStatusCode.Conflict));
+
+        // Verify exactly ONE user received "vanguard" and revenue/spend remained 0
+        var stored1 = await factory.Users.GetByIdAsync(u1.Id!);
+        var stored2 = await factory.Users.GetByIdAsync(u2.Id!);
+        var winners = new[] { stored1!, stored2! }.Count(u => u.OwnedItemKeys.Contains("vanguard"));
+        Assert.Equal(1, winners);
+        Assert.Equal(0m, stored1!.TotalSpent + stored2!.TotalSpent);
+        Assert.Equal(0, stored1.OrderCount + stored2.OrderCount);
+    }
+
+    [Fact]
+    public async Task TicketRateLimiter_RejectsBurstExceeding10RequestsPerMinuteWith429()
+    {
+        using var factory = new WebPlatformTestFactory();
+        factory.SeedUser("burst_user", "bu@ter.com", "Password123!");
+        var client = factory.CreateClient();
+        var token = await LoginAndGetTokenAsync(client, "burst_user", "Password123!");
+
+        HttpStatusCode? eleventhStatus = null;
+        for (var i = 0; i < 11; i++)
+        {
+            var res = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", token));
+            if (i < 10)
+                Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            else
+                eleventhStatus = res.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, eleventhStatus);
+    }
+}
+
