@@ -810,6 +810,38 @@ public class InMemoryAdminAuditLogRepository : IAdminAuditLogRepository
             .ThenByDescending(l => l.Id, StringComparer.Ordinal)
             .Take(limit)
             .ToList());
+
+    public Task<(List<AdminAuditLog> Items, long TotalCount)> GetPagedAsync(
+        string? action = null,
+        string? adminId = null,
+        string? targetId = null,
+        DateTime? fromUtc = null,
+        DateTime? toUtc = null,
+        int page = 1,
+        int limit = 20)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+
+        IEnumerable<AdminAuditLog> q = _logs;
+        if (!string.IsNullOrWhiteSpace(action) && !string.Equals(action.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+            q = q.Where(l => string.Equals(l.Action, action.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(adminId))
+            q = q.Where(l => string.Equals(l.AdminId, adminId.Trim(), StringComparison.Ordinal));
+        if (!string.IsNullOrWhiteSpace(targetId))
+            q = q.Where(l => string.Equals(l.TargetUserId, targetId.Trim(), StringComparison.Ordinal));
+        if (fromUtc.HasValue)
+            q = q.Where(l => l.CreatedAt >= fromUtc.Value.ToUniversalTime());
+        if (toUtc.HasValue)
+            q = q.Where(l => l.CreatedAt <= toUtc.Value.ToUniversalTime());
+
+        var ordered = q
+            .OrderByDescending(l => l.CreatedAt)
+            .ThenByDescending(l => l.Id, StringComparer.Ordinal)
+            .ToList();
+
+        return Task.FromResult((ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), ordered.LongCount()));
+    }
 }
 
 public class InMemoryPaymentRepository : IPaymentRepository
@@ -1441,15 +1473,93 @@ public class InMemoryPaymentReconciliationRepository : IPaymentReconciliationRep
     public Task<PaymentReconciliation> CreateAsync(PaymentReconciliation record)
     {
         record.Id ??= ObjectId.GenerateNewId().ToString();
+        if (record.CreatedAt == default) record.CreatedAt = DateTime.UtcNow;
         lock (_records) { _records.Add(record); }
         return Task.FromResult(record);
+    }
+
+    public Task<PaymentReconciliation?> GetByIdAsync(string id, IClientSessionHandle? session = null)
+    {
+        if (!ObjectId.TryParse(id, out _)) return Task.FromResult<PaymentReconciliation?>(null);
+        lock (_records)
+        {
+            return Task.FromResult(_records.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal)));
+        }
     }
 
     public Task<List<PaymentReconciliation>> GetPendingReviewsAsync(int limit = 50)
     {
         lock (_records)
         {
-            return Task.FromResult(_records.Where(r => r.NeedsManualReview).OrderByDescending(r => r.CreatedAt).Take(limit).ToList());
+            return Task.FromResult(_records
+                .Where(r => r.NeedsManualReview)
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.Id, StringComparer.Ordinal)
+                .Take(limit)
+                .ToList());
+        }
+    }
+
+    public Task<(List<PaymentReconciliation> Items, long TotalCount, long PendingReviewCount)> GetPagedAsync(
+        bool? needsManualReview = null,
+        string? search = null,
+        int page = 1,
+        int limit = 20)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 100);
+        lock (_records)
+        {
+            IEnumerable<PaymentReconciliation> q = _records;
+            if (needsManualReview.HasValue)
+                q = q.Where(r => r.NeedsManualReview == needsManualReview.Value);
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var clean = search.Trim();
+                var escaped = System.Text.RegularExpressions.Regex.Escape(clean);
+                var regex = new System.Text.RegularExpressions.Regex(escaped, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                var hasOrderCode = long.TryParse(clean, out var parsedCode);
+
+                q = q.Where(r =>
+                    (hasOrderCode && r.OrderCode == parsedCode) ||
+                    (!string.IsNullOrEmpty(r.UserId) && regex.IsMatch(r.UserId)) ||
+                    (!string.IsNullOrEmpty(r.ItemKey) && regex.IsMatch(r.ItemKey)) ||
+                    (!string.IsNullOrEmpty(r.WebhookPayloadSummary) && regex.IsMatch(r.WebhookPayloadSummary)));
+            }
+
+            var ordered = q
+                .OrderByDescending(r => r.CreatedAt)
+                .ThenByDescending(r => r.Id, StringComparer.Ordinal)
+                .ToList();
+
+            var pendingCount = _records.LongCount(r => r.NeedsManualReview);
+            return Task.FromResult((ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), ordered.LongCount(), pendingCount));
+        }
+    }
+
+    public Task<PaymentReconciliation?> TryResolveAsync(
+        string id,
+        string resolutionType,
+        string resolutionNote,
+        string adminId,
+        string adminUsername,
+        DateTime resolvedAt,
+        IClientSessionHandle? session = null)
+    {
+        if (!ObjectId.TryParse(id, out _)) return Task.FromResult<PaymentReconciliation?>(null);
+        lock (_records)
+        {
+            var record = _records.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.Ordinal) && r.NeedsManualReview);
+            if (record == null) return Task.FromResult<PaymentReconciliation?>(null);
+
+            record.NeedsManualReview = false;
+            record.ResolutionType = resolutionType;
+            record.ResolutionNote = resolutionNote;
+            record.ResolvedByAdminId = adminId;
+            record.ResolvedByAdminUsername = adminUsername;
+            record.ResolvedAt = resolvedAt;
+            return Task.FromResult<PaymentReconciliation?>(record);
         }
     }
 }

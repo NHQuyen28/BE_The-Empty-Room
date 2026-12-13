@@ -20,6 +20,9 @@ public static class AuthErrorCodes
     public const string InternalServerError = "INTERNAL_SERVER_ERROR";
     public const string AiServiceError = "AI_SERVICE_ERROR";
     public const string NewsInvalidStatus = "NEWS_INVALID_STATUS";
+    public const string ReconciliationNotFound = "RECONCILIATION_NOT_FOUND";
+    public const string ReconciliationAlreadyResolved = "RECONCILIATION_ALREADY_RESOLVED";
+    public const string ReconciliationInvalidType = "RECONCILIATION_INVALID_TYPE";
 }
 
 public class ApiResponse<T>

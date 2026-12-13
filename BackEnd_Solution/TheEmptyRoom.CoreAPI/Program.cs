@@ -92,6 +92,7 @@ builder.Services.AddCors(options =>
             "https://fe-the-empty-room-2qu2l38y6.vercel.app")
         .AllowAnyHeader()
         .AllowAnyMethod()
+        .WithExposedHeaders("X-Total-Count", "X-Page", "X-Limit", "X-Total-Pages")
         .AllowCredentials());
 
     options.AddPolicy("PayOSCallbacks", policy => policy

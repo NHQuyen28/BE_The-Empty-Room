@@ -18,6 +18,16 @@ public static class AdminAuditActions
     public const string DeleteNews = "DELETE_NEWS";
     public const string GenerateTickets = "GENERATE_TICKETS";
     public const string RevokeTicket = "REVOKE_TICKET";
+    public const string ResolveReconciliation = "RESOLVE_RECONCILIATION";
+
+    public static readonly IReadOnlyList<string> All = new[]
+    {
+        UpdateUser, BanUser, UnbanUser,
+        CreateSkin, UpdateSkin, UpdateSkinStatus, DeleteSkin, CancelOrder,
+        CreateNews, UpdateNews, DeleteNews,
+        GenerateTickets, RevokeTicket,
+        ResolveReconciliation
+    };
 }
 
 [BsonIgnoreExtraElements]

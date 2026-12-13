@@ -32,6 +32,26 @@ public class PaymentReconciliation
     [BsonElement("needsManualReview")]
     public bool NeedsManualReview { get; set; } = true;
 
+    [BsonElement("resolutionType")]
+    [BsonIgnoreIfNull]
+    public string? ResolutionType { get; set; } // "GRANT_SKIN" | "REFUNDED"
+
+    [BsonElement("resolutionNote")]
+    [BsonIgnoreIfNull]
+    public string? ResolutionNote { get; set; }
+
+    [BsonElement("resolvedByAdminId")]
+    [BsonIgnoreIfNull]
+    public string? ResolvedByAdminId { get; set; }
+
+    [BsonElement("resolvedByAdminUsername")]
+    [BsonIgnoreIfNull]
+    public string? ResolvedByAdminUsername { get; set; }
+
+    [BsonElement("resolvedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? ResolvedAt { get; set; }
+
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
