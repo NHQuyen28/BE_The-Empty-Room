@@ -86,8 +86,7 @@ public class TicketsController : ControllerBase
             HasKey = result.HasKey,
             Status = result.Status,
             Code = result.Code,
-            ClaimedAt = result.ClaimedAt,
-            TargetItemKey = result.TargetItemKey
+            ClaimedAt = result.ClaimedAt
         };
 
         return Ok(ApiResponse<MyTicketKeyResponse>.Ok(response, "Ticket status retrieved."));

@@ -13,7 +13,6 @@ public static class RewardTicketErrorCodes
     public const string TicketNotFound = "TICKET_NOT_FOUND";
     public const string TicketAlreadyUsed = "TICKET_ALREADY_USED";
     public const string TicketRevoked = "TICKET_REVOKED";
-    public const string TicketItemMismatch = "TICKET_ITEM_MISMATCH";
     public const string SkinNotAvailable = "SKIN_NOT_AVAILABLE";
     public const string ItemAlreadyOwned = "ITEM_ALREADY_OWNED";
     public const string TicketAlreadyTerminal = "TICKET_ALREADY_TERMINAL";
@@ -135,8 +134,7 @@ public class RewardTicketService : IRewardTicketService
             HasKey = true,
             Status = "HAS_UNUSED_KEY",
             Code = existing.Code,
-            ClaimedAt = existing.ClaimedAt,
-            TargetItemKey = existing.TargetItemKey
+            ClaimedAt = existing.ClaimedAt
         };
     }
 
@@ -144,7 +142,7 @@ public class RewardTicketService : IRewardTicketService
         string userId,
         string username,
         string code,
-        string? itemKey)
+        string itemKey)
     {
         var normalizedCode = (code ?? string.Empty).Trim().ToUpperInvariant();
         if (string.IsNullOrWhiteSpace(normalizedCode))
@@ -155,9 +153,22 @@ public class RewardTicketService : IRewardTicketService
                 "Mã quà tặng không được để trống.");
         }
 
-        var requestedItemKey = string.IsNullOrWhiteSpace(itemKey)
-            ? null
-            : itemKey.Trim().ToLowerInvariant();
+        var resolvedItemKey = (itemKey ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(resolvedItemKey))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.SkinNotAvailable,
+                "Vui lòng chọn trang phục muốn đổi.");
+        }
+
+        if (string.Equals(resolvedItemKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.SkinNotAvailable,
+                $"Không thể dùng mã quà tặng để đổi trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.");
+        }
 
         async Task<RewardTicketRedeemResult> ExecuteRedeemAsync(IClientSessionHandle? session, CancellationToken _)
         {
@@ -184,41 +195,6 @@ public class RewardTicketService : IRewardTicketService
                     StatusCodes.Status400BadRequest,
                     RewardTicketErrorCodes.TicketRevoked,
                     "Mã quà tặng này đã bị thu hồi và không còn hiệu lực.");
-            }
-
-            // Determine target itemKey
-            string resolvedItemKey;
-            if (!string.IsNullOrWhiteSpace(ticket.TargetItemKey))
-            {
-                var restrictedTarget = ticket.TargetItemKey.Trim().ToLowerInvariant();
-                if (!string.IsNullOrWhiteSpace(requestedItemKey) &&
-                    !string.Equals(requestedItemKey, restrictedTarget, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new RewardTicketException(
-                        StatusCodes.Status400BadRequest,
-                        RewardTicketErrorCodes.TicketItemMismatch,
-                        $"Mã quà tặng này chỉ áp dụng cho trang phục '{restrictedTarget}'.");
-                }
-                resolvedItemKey = restrictedTarget;
-            }
-            else
-            {
-                if (string.IsNullOrWhiteSpace(requestedItemKey))
-                {
-                    throw new RewardTicketException(
-                        StatusCodes.Status400BadRequest,
-                        RewardTicketErrorCodes.SkinNotAvailable,
-                        "Vui lòng chọn trang phục muốn đổi.");
-                }
-                resolvedItemKey = requestedItemKey;
-            }
-
-            if (string.Equals(resolvedItemKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new RewardTicketException(
-                    StatusCodes.Status400BadRequest,
-                    RewardTicketErrorCodes.SkinNotAvailable,
-                    $"Không thể dùng mã quà tặng để đổi trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.");
             }
 
             var skin = await _skinRepository.GetByKeyAsync(resolvedItemKey, session);
@@ -298,7 +274,6 @@ public class RewardTicketService : IRewardTicketService
         string adminId,
         string adminUsername,
         int quantity,
-        string? targetItemKey,
         string? note)
     {
         if (quantity < 1 || quantity > 500)
@@ -307,30 +282,6 @@ public class RewardTicketService : IRewardTicketService
                 StatusCodes.Status400BadRequest,
                 RewardTicketErrorCodes.InvalidQuantity,
                 "Số lượng mã tạo mỗi lần phải nằm trong khoảng từ 1 đến 500.");
-        }
-
-        string? normalizedTargetKey = null;
-        if (!string.IsNullOrWhiteSpace(targetItemKey))
-        {
-            normalizedTargetKey = targetItemKey.Trim().ToLowerInvariant();
-            if (string.Equals(normalizedTargetKey, DefaultSkins.DefaultCharacterId, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new RewardTicketException(
-                    StatusCodes.Status400BadRequest,
-                    RewardTicketErrorCodes.SkinNotAvailable,
-                    $"Không thể tạo mã quà tặng chỉ định cho trang phục mặc định '{DefaultSkins.DefaultCharacterId}'.");
-            }
-
-            var skin = await _skinRepository.GetByKeyAsync(normalizedTargetKey);
-            if (skin is null)
-            {
-                throw new RewardTicketException(
-                    StatusCodes.Status400BadRequest,
-                    RewardTicketErrorCodes.SkinNotAvailable,
-                    $"Trang phục chỉ định '{normalizedTargetKey}' không tồn tại trong cửa hàng.");
-            }
-
-            normalizedTargetKey = skin.ItemKey.Trim().ToLowerInvariant();
         }
 
         var cleanNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
@@ -348,7 +299,6 @@ public class RewardTicketService : IRewardTicketService
                 {
                     Code = code,
                     Status = RewardTicketStatus.Available,
-                    TargetItemKey = normalizedTargetKey,
                     BatchId = batchId,
                     Note = cleanNote,
                     CreatedByAdminId = adminId,
@@ -382,20 +332,19 @@ public class RewardTicketService : IRewardTicketService
                 AdminUsername = adminUsername,
                 Action = AdminAuditActions.GenerateTickets,
                 TargetUserId = batchId,
-                Details = $"quantity={quantity}; targetItemKey={normalizedTargetKey ?? "any"}; note={cleanNote ?? "n/a"}",
+                Details = $"quantity={quantity}; note={cleanNote ?? "n/a"}",
                 CreatedAt = DateTime.UtcNow
             });
         }
 
         _logger.LogInformation(
-            "Admin {AdminId} generated {Quantity} reward ticket(s) in batch {BatchId} (target={TargetItemKey}).",
-            adminId, quantity, batchId, normalizedTargetKey ?? "any");
+            "Admin {AdminId} generated {Quantity} universal reward ticket(s) in batch {BatchId}.",
+            adminId, quantity, batchId);
 
         return new RewardTicketGenerateResult
         {
             Quantity = createdCodes.Count,
             BatchId = batchId,
-            TargetItemKey = normalizedTargetKey,
             Note = cleanNote,
             Codes = createdCodes
         };
@@ -435,7 +384,8 @@ public class RewardTicketService : IRewardTicketService
         }
 
         var previousStatus = ticket.Status;
-        var revoked = await _ticketRepository.TryRevokeAsync(ticketId);
+        var revokedAt = DateTime.UtcNow;
+        var revoked = await _ticketRepository.TryRevokeAsync(ticketId, adminId, revokedAt);
         if (!revoked)
         {
             throw new RewardTicketException(
@@ -445,6 +395,8 @@ public class RewardTicketService : IRewardTicketService
         }
 
         ticket.Status = RewardTicketStatus.Revoked;
+        ticket.RevokedByAdminId = adminId;
+        ticket.RevokedAt = revokedAt;
 
         if (_auditLogRepository != null)
         {

@@ -228,7 +228,7 @@ public class RewardTicketRepository : IRewardTicketRepository
         return summary;
     }
 
-    public async Task<bool> TryRevokeAsync(string id)
+    public async Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null)
     {
         if (!ObjectId.TryParse(id, out _))
             return false;
@@ -237,7 +237,15 @@ public class RewardTicketRepository : IRewardTicketRepository
             Builders<RewardTicket>.Filter.Eq(t => t.Id, id),
             Builders<RewardTicket>.Filter.In(t => t.Status, RewardTicketStatus.RevocableStatuses));
 
-        var update = Builders<RewardTicket>.Update.Set(t => t.Status, RewardTicketStatus.Revoked);
+        var update = Builders<RewardTicket>.Update
+            .Set(t => t.Status, RewardTicketStatus.Revoked)
+            .Set(t => t.RevokedAt, revokedAt ?? DateTime.UtcNow);
+
+        if (!string.IsNullOrWhiteSpace(revokedByAdminId))
+        {
+            update = update.Set(t => t.RevokedByAdminId, revokedByAdminId);
+        }
+
         var result = await _context.RewardTickets.UpdateOneAsync(filter, update);
         return result.ModifiedCount > 0;
     }

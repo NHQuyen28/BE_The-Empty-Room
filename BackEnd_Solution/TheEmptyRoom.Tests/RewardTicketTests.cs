@@ -4,6 +4,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using TheEmptyRoom.CoreAPI.DTOs.Requests;
 using TheEmptyRoom.CoreAPI.DTOs.Responses;
 using TheEmptyRoom.Infrastructure.Models;
@@ -76,17 +78,14 @@ public class RewardTicketTests
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/admin/tickets/generate", new GenerateTicketsRequest { Quantity = 5 })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", playerToken, new GenerateTicketsRequest { Quantity = 5 }))).StatusCode);
 
-        // 2. Validation guards: quantity 0 / 501, targetItemKey="kane" / unknown skin -> 400
+        // 2. Validation guards: quantity 0 / 501 -> 400
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 0 }))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 501 }))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2, TargetItemKey = "kane" }))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2, TargetItemKey = "ghost_missing" }))).StatusCode);
 
-        // 3. Valid generation of 3 tickets -> 201 Created, persisted immediately as AVAILABLE, AuditLog recorded
+        // 3. Valid generation of 3 universal tickets -> 201 Created, persisted immediately as AVAILABLE, AuditLog recorded
         var genRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest
         {
             Quantity = 3,
-            TargetItemKey = "aria",
             Note = "Launch [Batch 1]"
         }));
         Assert.Equal(HttpStatusCode.Created, genRes.StatusCode);
@@ -106,10 +105,14 @@ public class RewardTicketTests
         var regexSafeRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/admin/tickets?search=[invalid-regex(", adminToken));
         Assert.Equal(HttpStatusCode.OK, regexSafeRes.StatusCode);
 
-        // 5. Revoke an AVAILABLE ticket -> 200 OK; revoking again -> 409 TICKET_ALREADY_TERMINAL; unknown ID -> 404
+        // 5. Revoke an AVAILABLE ticket -> 200 OK (records RevokedByAdminId & RevokedAt); revoking again -> 409 TICKET_ALREADY_TERMINAL; unknown ID -> 404
         var firstTicketId = listBody.Data.Items[0].Id;
         var revokeOk = await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{firstTicketId}/revoke", adminToken));
         Assert.Equal(HttpStatusCode.OK, revokeOk.StatusCode);
+        var revokeOkBody = await revokeOk.Content.ReadFromJsonAsync<ApiResponse<AdminTicketItemResponse>>(JsonOpts);
+        Assert.Equal(RewardTicketStatus.Revoked, revokeOkBody!.Data!.Status);
+        Assert.False(string.IsNullOrWhiteSpace(revokeOkBody.Data.RevokedByAdminId));
+        Assert.NotNull(revokeOkBody.Data.RevokedAt);
 
         var revokeAgain = await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{firstTicketId}/revoke", adminToken));
         Assert.Equal(HttpStatusCode.Conflict, revokeAgain.StatusCode);
@@ -232,50 +235,117 @@ public class RewardTicketTests
     }
 
     [Fact]
-    public async Task RedeemGuards_RejectAlreadyOwnedWithoutConsumingTicket_AndEnforceTargetItemKeyAndRevoked()
+    public async Task UniversalTicket_AllowsRedeemingAnyActiveSkin_AndEnforcesOwnedRevokedAndMissingGuards()
     {
         using var factory = new WebPlatformTestFactory();
         factory.SeedUser("admin_g", "ag@ter.com", "AdminPass123!", role: "admin");
-        factory.SeedUser("owner_g", "og@ter.com", "Password123!", ownedItems: new List<string> { "kane", "aria" });
+        var owner = factory.SeedUser("owner_g", "og@ter.com", "Password123!", ownedItems: new List<string> { "kane", "aria" });
+        var freshPlayer = factory.SeedUser("fresh_g", "fg@ter.com", "Password123!");
         factory.SeedSkin("aria", "Aria", price: 50000m, status: "active");
         factory.SeedSkin("soldier", "Soldier", price: 60000m, status: "active");
+        factory.SeedSkin("viper", "Viper", price: 70000m, status: "active");
 
         var client = factory.CreateClient();
         var adminToken = await LoginAndGetTokenAsync(client, "admin_g", "AdminPass123!");
         var ownerToken = await LoginAndGetTokenAsync(client, "owner_g", "Password123!");
+        var freshToken = await LoginAndGetTokenAsync(client, "fresh_g", "Password123!");
 
-        // Generate 2 tickets targeted strictly to "aria"
+        // Generate 3 universal tickets in a single batch (no targetItemKey)
         var genBody = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest
         {
-            Quantity = 2,
-            TargetItemKey = "aria"
+            Quantity = 3,
+            Note = "Universal Pool"
         }))).Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
         var code1 = genBody!.Data!.Codes[0];
         var code2 = genBody.Data.Codes[1];
+        var code3 = genBody.Data.Codes[2];
 
-        // 1. Wrong target item -> 400 TICKET_ITEM_MISMATCH (ticket stays AVAILABLE)
-        var mismatch = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "soldier" }));
-        Assert.Equal(HttpStatusCode.BadRequest, mismatch.StatusCode);
-        Assert.Equal(RewardTicketErrorCodes.TicketItemMismatch, (await mismatch.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+        // 1. Missing itemKey -> 400 BadRequest (ticket untouched)
+        var missingItem = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "" }));
+        Assert.Equal(HttpStatusCode.BadRequest, missingItem.StatusCode);
         Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(code1))!.Status);
 
-        // 2. Already owned item -> 409 ITEM_ALREADY_OWNED and ticket MUST NOT be consumed!
+        // 2. Already owned item ("aria") -> 409 ITEM_ALREADY_OWNED and ticket MUST NOT be consumed!
         var ownedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "aria" }));
         Assert.Equal(HttpStatusCode.Conflict, ownedRes.StatusCode);
         Assert.Equal(RewardTicketErrorCodes.ItemAlreadyOwned, (await ownedRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
         Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(code1))!.Status);
 
-        // 3. Revoked ticket -> 400 TICKET_REVOKED
-        var ticket2 = await factory.RewardTickets.GetByCodeAsync(code2);
-        await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{ticket2!.Id}/revoke", adminToken));
-        var revokedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code2, ItemKey = "aria" }));
+        // 3. Same universal ticket code1 can be used by owner_g to pick "soldier", while code2 can be used by fresh_g to pick "viper"
+        var redeemSoldier = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = code1, ItemKey = "soldier" }));
+        Assert.Equal(HttpStatusCode.OK, redeemSoldier.StatusCode);
+        Assert.Contains("soldier", (await factory.Users.GetByIdAsync(owner.Id!))!.OwnedItemKeys);
+        Assert.Equal("soldier", (await factory.RewardTickets.GetByCodeAsync(code1))!.RedeemedItemKey);
+
+        var redeemViper = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", freshToken, new RedeemTicketRequest { Code = code2, ItemKey = "viper" }));
+        Assert.Equal(HttpStatusCode.OK, redeemViper.StatusCode);
+        Assert.Contains("viper", (await factory.Users.GetByIdAsync(freshPlayer.Id!))!.OwnedItemKeys);
+        Assert.Equal("viper", (await factory.RewardTickets.GetByCodeAsync(code2))!.RedeemedItemKey);
+
+        // 4. Revoked ticket -> 400 TICKET_REVOKED
+        var ticket3 = await factory.RewardTickets.GetByCodeAsync(code3);
+        await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{ticket3!.Id}/revoke", adminToken));
+        var revokedRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", freshToken, new RedeemTicketRequest { Code = code3, ItemKey = "aria" }));
         Assert.Equal(HttpStatusCode.BadRequest, revokedRes.StatusCode);
         Assert.Equal(RewardTicketErrorCodes.TicketRevoked, (await revokedRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
 
-        // 4. Non-existent ticket -> 404 TICKET_NOT_FOUND
-        var missingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = "ZZZZ-ZZZZ", ItemKey = "aria" }));
+        // 5. Non-existent ticket -> 404 TICKET_NOT_FOUND
+        var missingRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", ownerToken, new RedeemTicketRequest { Code = "ZZZZ-ZZZZ", ItemKey = "viper" }));
         Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
         Assert.Equal(RewardTicketErrorCodes.TicketNotFound, (await missingRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+    }
+
+    [Fact]
+    public async Task LegacyMongoDocumentWithTargetItemKeyAndTicketType_DeserializesAndRedeemsForAnyActiveSkin()
+    {
+        var legacyDoc = new BsonDocument
+        {
+            { "_id", ObjectId.GenerateNewId() },
+            { "code", "ABCD-2345" },
+            { "status", RewardTicketStatus.Available },
+            { "targetItemKey", "aria" },
+            { "ticketType", "FIXED_SKIN" },
+            { "createdByAdminId", "legacy_admin" },
+            { "createdAt", DateTime.UtcNow }
+        };
+
+        // Must deserialize without error thanks to [BsonIgnoreExtraElements]
+        var ticket = BsonSerializer.Deserialize<RewardTicket>(legacyDoc);
+        Assert.Equal("ABCD-2345", ticket.Code);
+        Assert.Equal(RewardTicketStatus.Available, ticket.Status);
+
+        // Legacy ticket can now be redeemed for ANY active skin (e.g., "soldier", NOT restricted to old "aria")
+        var ticketRepo = new InMemoryRewardTicketRepository();
+        var userRepo = new InMemoryUserRepository();
+        var skinRepo = new InMemorySkinRepository();
+        var payRepo = new InMemoryPaymentRepository();
+        var txRunner = new InMemoryMongoTransactionRunner(payRepo, userRepo, skinRepo, ticketRepo);
+
+        await ticketRepo.InsertAsync(ticket);
+        var user = await userRepo.CreateAsync(new User
+        {
+            Username = "legacy_user",
+            Email = "legacy@ter.com",
+            Password = "hash",
+            Status = "ACTIVE",
+            IsEmailVerified = true,
+            OwnedItemKeys = new List<string> { "kane" }
+        });
+        await skinRepo.CreateAsync(new Skin
+        {
+            ItemKey = "soldier",
+            Name = "Soldier",
+            Price = 50000m,
+            Status = "active",
+            ImageUrl = "https://cdn.ter.com/soldier.png",
+            ImageUrls = new List<string> { "https://cdn.ter.com/soldier.png" }
+        });
+
+        var service = new RewardTicketService(ticketRepo, userRepo, skinRepo, txRunner, NullLogger<RewardTicketService>.Instance);
+        var result = await service.RedeemTicketAsync(user.Id!, user.Username, "ABCD-2345", "soldier");
+
+        Assert.Equal("soldier", result.ItemKey);
+        Assert.Contains("soldier", result.OwnedItemKeys);
     }
 
     // [Race Condition 1] 20 concurrent users racing for the LAST available ticket -> exact 1 CLAIMED, 19 OUT_OF_STOCK
@@ -289,7 +359,7 @@ public class RewardTicketTests
         var txRunner = new InMemoryMongoTransactionRunner(payRepo, userRepo, skinRepo, ticketRepo);
 
         var service = new RewardTicketService(ticketRepo, userRepo, skinRepo, txRunner, NullLogger<RewardTicketService>.Instance);
-        await service.GenerateTicketsAsync("admin1", "admin", quantity: 1, targetItemKey: null, note: "Last Ticket");
+        await service.GenerateTicketsAsync("admin1", "admin", quantity: 1, note: "Last Ticket");
 
         var tasks = Enumerable.Range(1, 20)
             .Select(i => Task.Run(() => service.ClaimTicketAsync($"user_{i}", $"player_{i}")))
@@ -311,7 +381,7 @@ public class RewardTicketTests
         var txRunner = new InMemoryMongoTransactionRunner(payRepo, userRepo, skinRepo, ticketRepo);
 
         var service = new RewardTicketService(ticketRepo, userRepo, skinRepo, txRunner, NullLogger<RewardTicketService>.Instance);
-        await service.GenerateTicketsAsync("admin1", "admin", quantity: 10, targetItemKey: null, note: "Spam Pool");
+        await service.GenerateTicketsAsync("admin1", "admin", quantity: 10, note: "Spam Pool");
 
         var tasks = Enumerable.Range(1, 10)
             .Select(_ => Task.Run(() => service.ClaimTicketAsync("spammer_1", "spammer")))

@@ -1748,7 +1748,7 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
         }
     }
 
-    public Task<bool> TryRevokeAsync(string id)
+    public Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null)
     {
         if (!ObjectId.TryParse(id, out _)) return Task.FromResult(false);
         lock (_lock)
@@ -1758,6 +1758,8 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
                 return Task.FromResult(false);
 
             ticket.Status = RewardTicketStatus.Revoked;
+            ticket.RevokedByAdminId = revokedByAdminId;
+            ticket.RevokedAt = revokedAt ?? DateTime.UtcNow;
             return Task.FromResult(true);
         }
     }

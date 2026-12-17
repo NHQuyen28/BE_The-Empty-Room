@@ -39,14 +39,12 @@ public class AdminTicketsController : ControllerBase
                 adminId,
                 adminUsername,
                 request.Quantity,
-                request.TargetItemKey,
                 request.Note);
 
             var response = new GenerateTicketsResponse
             {
                 Quantity = result.Quantity,
                 BatchId = result.BatchId,
-                TargetItemKey = result.TargetItemKey,
                 Note = result.Note,
                 Codes = result.Codes
             };
@@ -143,7 +141,6 @@ public class AdminTicketsController : ControllerBase
         Id = ticket.Id ?? string.Empty,
         Code = ticket.Code,
         Status = ticket.Status,
-        TargetItemKey = ticket.TargetItemKey,
         BatchId = ticket.BatchId,
         Note = ticket.Note,
         CreatedByAdminId = ticket.CreatedByAdminId,
@@ -154,7 +151,9 @@ public class AdminTicketsController : ControllerBase
         RedeemedByUserId = ticket.RedeemedByUserId,
         RedeemedByUsername = ticket.RedeemedByUsername,
         RedeemedAt = ticket.RedeemedAt,
-        RedeemedItemKey = ticket.RedeemedItemKey
+        RedeemedItemKey = ticket.RedeemedItemKey,
+        RevokedByAdminId = ticket.RevokedByAdminId,
+        RevokedAt = ticket.RevokedAt
     };
 }
 

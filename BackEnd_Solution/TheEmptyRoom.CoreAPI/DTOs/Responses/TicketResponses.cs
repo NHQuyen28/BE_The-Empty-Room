@@ -18,8 +18,6 @@ public class MyTicketKeyResponse
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? ClaimedAt { get; set; }
-
-    public string? TargetItemKey { get; set; }
 }
 
 public class RedeemTicketResponse
@@ -34,7 +32,6 @@ public class GenerateTicketsResponse
 {
     public int Quantity { get; set; }
     public string BatchId { get; set; } = string.Empty;
-    public string? TargetItemKey { get; set; }
     public string? Note { get; set; }
     public List<string> Codes { get; set; } = new();
 }
@@ -44,7 +41,6 @@ public class AdminTicketItemResponse
     public string Id { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
-    public string? TargetItemKey { get; set; }
     public string? BatchId { get; set; }
     public string? Note { get; set; }
     public string CreatedByAdminId { get; set; } = string.Empty;
@@ -56,6 +52,8 @@ public class AdminTicketItemResponse
     public string? RedeemedByUsername { get; set; }
     public DateTime? RedeemedAt { get; set; }
     public string? RedeemedItemKey { get; set; }
+    public string? RevokedByAdminId { get; set; }
+    public DateTime? RevokedAt { get; set; }
 }
 
 public class AdminTicketSummaryResponse

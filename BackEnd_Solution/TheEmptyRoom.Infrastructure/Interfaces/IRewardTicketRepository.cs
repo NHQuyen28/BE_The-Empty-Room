@@ -19,6 +19,6 @@ public interface IRewardTicketRepository
     Task<RewardTicket> InsertAsync(RewardTicket ticket);
     Task<(List<RewardTicket> Items, long TotalCount)> GetPagedAsync(string? status = null, string? search = null, int page = 1, int limit = 20);
     Task<RewardTicketStatusSummary> GetStatusSummaryAsync();
-    Task<bool> TryRevokeAsync(string id);
+    Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null);
 }
 

@@ -27,10 +27,6 @@ public class RewardTicket
     [BsonElement("status")]
     public string Status { get; set; } = RewardTicketStatus.Available;
 
-    [BsonElement("targetItemKey")]
-    [BsonIgnoreIfNull]
-    public string? TargetItemKey { get; set; }
-
     [BsonElement("batchId")]
     [BsonIgnoreIfNull]
     public string? BatchId { get; set; }
@@ -72,6 +68,14 @@ public class RewardTicket
     [BsonElement("redeemedItemKey")]
     [BsonIgnoreIfNull]
     public string? RedeemedItemKey { get; set; }
+
+    [BsonElement("revokedByAdminId")]
+    [BsonIgnoreIfNull]
+    public string? RevokedByAdminId { get; set; }
+
+    [BsonElement("revokedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? RevokedAt { get; set; }
 }
 
 public sealed class RewardTicketStatusSummary
@@ -95,7 +99,6 @@ public sealed class RewardTicketMyKeyResult
     public string Status { get; init; } = "NO_KEY"; // "HAS_UNUSED_KEY" | "NO_KEY"
     public string? Code { get; init; }
     public DateTime? ClaimedAt { get; init; }
-    public string? TargetItemKey { get; init; }
 }
 
 public sealed class RewardTicketRedeemResult
@@ -110,7 +113,6 @@ public sealed class RewardTicketGenerateResult
 {
     public int Quantity { get; init; }
     public string BatchId { get; init; } = string.Empty;
-    public string? TargetItemKey { get; init; }
     public string? Note { get; init; }
     public List<string> Codes { get; init; } = new();
 }
