@@ -387,6 +387,9 @@ public class MongoDbContext
             var ticketCreatedIdKeys = Builders<RewardTicket>.IndexKeys
                 .Descending(t => t.CreatedAt)
                 .Descending(t => t.Id);
+            var ticketBatchStatusKeys = Builders<RewardTicket>.IndexKeys
+                .Ascending(t => t.BatchId)
+                .Ascending(t => t.Status);
 
             RewardTickets.Indexes.CreateMany(new[]
             {
@@ -406,7 +409,10 @@ public class MongoDbContext
                     new CreateIndexOptions { Name = "ix_tickets_status_created_id" }),
                 new CreateIndexModel<RewardTicket>(
                     ticketCreatedIdKeys,
-                    new CreateIndexOptions { Name = "ix_tickets_created_id" })
+                    new CreateIndexOptions { Name = "ix_tickets_created_id" }),
+                new CreateIndexModel<RewardTicket>(
+                    ticketBatchStatusKeys,
+                    new CreateIndexOptions { Name = "ix_tickets_batch_status" })
             });
         }
         catch (Exception ex)

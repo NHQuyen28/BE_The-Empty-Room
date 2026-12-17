@@ -4,12 +4,14 @@ public class RewardTicketException : Exception
 {
     public int StatusCode { get; }
     public string ErrorCode { get; }
+    public object? DataPayload { get; }
 
-    public RewardTicketException(int statusCode, string errorCode, string message)
+    public RewardTicketException(int statusCode, string errorCode, string message, object? dataPayload = null)
         : base(message)
     {
         StatusCode = statusCode;
         ErrorCode = errorCode;
+        DataPayload = dataPayload;
     }
 }
 

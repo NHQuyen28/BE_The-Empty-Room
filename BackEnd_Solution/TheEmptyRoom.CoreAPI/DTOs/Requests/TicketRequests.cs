@@ -22,3 +22,20 @@ public class GenerateTicketsRequest
     public string? Note { get; set; }
 }
 
+public class BulkRevokeTicketsRequest
+{
+    public List<string> TicketIds { get; set; } = new();
+
+    [StringLength(200, ErrorMessage = "Lý do thu hồi (reason) tối đa 200 ký tự.")]
+    public string? Reason { get; set; }
+}
+
+public class RevokeBatchTicketsRequest
+{
+    [StringLength(100, ErrorMessage = "Mã lô (batchId) tối đa 100 ký tự.")]
+    public string BatchId { get; set; } = string.Empty;
+
+    [StringLength(200, ErrorMessage = "Lý do thu hồi (reason) tối đa 200 ký tự.")]
+    public string? Reason { get; set; }
+}
+

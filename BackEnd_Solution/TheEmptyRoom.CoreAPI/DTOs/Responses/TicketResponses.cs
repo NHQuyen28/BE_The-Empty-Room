@@ -54,6 +54,7 @@ public class AdminTicketItemResponse
     public string? RedeemedItemKey { get; set; }
     public string? RevokedByAdminId { get; set; }
     public DateTime? RevokedAt { get; set; }
+    public string? RevokeReason { get; set; }
 }
 
 public class AdminTicketSummaryResponse
@@ -73,5 +74,24 @@ public class AdminTicketsListResponse
     public long TotalItems { get; set; }
     public int TotalPages { get; set; }
     public AdminTicketSummaryResponse Summary { get; set; } = new();
+}
+
+public class BulkRevokeTicketsResponse
+{
+    public int RequestedCount { get; set; }
+    public long RevokedCount { get; set; }
+    public long SkippedCount { get; set; }
+    public long SkippedRedeemedCount { get; set; }
+    public long SkippedAlreadyRevokedCount { get; set; }
+    public long NotFoundCount { get; set; }
+}
+
+public class RevokeBatchTicketsResponse
+{
+    public string BatchId { get; set; } = string.Empty;
+    public long TotalInBatch { get; set; }
+    public long RevokedCount { get; set; }
+    public long SkippedRedeemedCount { get; set; }
+    public long SkippedAlreadyRevokedCount { get; set; }
 }
 

@@ -1748,7 +1748,7 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
         }
     }
 
-    public Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null)
+    public Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null, string? revokeReason = null)
     {
         if (!ObjectId.TryParse(id, out _)) return Task.FromResult(false);
         lock (_lock)
@@ -1760,7 +1760,89 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
             ticket.Status = RewardTicketStatus.Revoked;
             ticket.RevokedByAdminId = revokedByAdminId;
             ticket.RevokedAt = revokedAt ?? DateTime.UtcNow;
+            if (!string.IsNullOrWhiteSpace(revokeReason))
+                ticket.RevokeReason = revokeReason.Trim();
             return Task.FromResult(true);
+        }
+    }
+
+    public Task<long> RevokeManyByIdsAsync(IReadOnlyCollection<string> ids, string? revokedByAdminId, DateTime revokedAt, string? revokeReason = null)
+    {
+        var validIds = ids.Where(id => ObjectId.TryParse(id, out _)).Distinct(StringComparer.Ordinal).ToList();
+        long modified = 0;
+        lock (_lock)
+        {
+            foreach (var id in validIds)
+            {
+                if (_store.TryGetValue(id, out var ticket) &&
+                    RewardTicketStatus.RevocableStatuses.Contains(ticket.Status, StringComparer.Ordinal))
+                {
+                    ticket.Status = RewardTicketStatus.Revoked;
+                    ticket.RevokedByAdminId = revokedByAdminId;
+                    ticket.RevokedAt = revokedAt;
+                    if (!string.IsNullOrWhiteSpace(revokeReason))
+                        ticket.RevokeReason = revokeReason.Trim();
+                    modified++;
+                }
+            }
+        }
+        return Task.FromResult(modified);
+    }
+
+    public Task<RewardTicketStatusSummary> GetStatusSummaryByIdsAsync(IReadOnlyCollection<string> ids)
+    {
+        var validIds = ids.Where(id => ObjectId.TryParse(id, out _)).Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            var matched = _store.Values.Where(t => t.Id != null && validIds.Contains(t.Id)).ToList();
+            return Task.FromResult(new RewardTicketStatusSummary
+            {
+                Available = matched.Count(t => t.Status == RewardTicketStatus.Available),
+                Claimed = matched.Count(t => t.Status == RewardTicketStatus.Claimed),
+                Redeemed = matched.Count(t => t.Status == RewardTicketStatus.Redeemed),
+                Revoked = matched.Count(t => t.Status == RewardTicketStatus.Revoked)
+            });
+        }
+    }
+
+    public Task<long> RevokeByBatchIdAsync(string batchId, string? revokedByAdminId, DateTime revokedAt, string? revokeReason = null)
+    {
+        if (string.IsNullOrWhiteSpace(batchId)) return Task.FromResult(0L);
+        var cleanBatch = batchId.Trim();
+        long modified = 0;
+        lock (_lock)
+        {
+            foreach (var ticket in _store.Values)
+            {
+                if (string.Equals(ticket.BatchId, cleanBatch, StringComparison.Ordinal) &&
+                    RewardTicketStatus.RevocableStatuses.Contains(ticket.Status, StringComparer.Ordinal))
+                {
+                    ticket.Status = RewardTicketStatus.Revoked;
+                    ticket.RevokedByAdminId = revokedByAdminId;
+                    ticket.RevokedAt = revokedAt;
+                    if (!string.IsNullOrWhiteSpace(revokeReason))
+                        ticket.RevokeReason = revokeReason.Trim();
+                    modified++;
+                }
+            }
+        }
+        return Task.FromResult(modified);
+    }
+
+    public Task<RewardTicketStatusSummary> GetStatusSummaryByBatchIdAsync(string batchId)
+    {
+        if (string.IsNullOrWhiteSpace(batchId)) return Task.FromResult(new RewardTicketStatusSummary());
+        var cleanBatch = batchId.Trim();
+        lock (_lock)
+        {
+            var matched = _store.Values.Where(t => string.Equals(t.BatchId, cleanBatch, StringComparison.Ordinal)).ToList();
+            return Task.FromResult(new RewardTicketStatusSummary
+            {
+                Available = matched.Count(t => t.Status == RewardTicketStatus.Available),
+                Claimed = matched.Count(t => t.Status == RewardTicketStatus.Claimed),
+                Redeemed = matched.Count(t => t.Status == RewardTicketStatus.Redeemed),
+                Revoked = matched.Count(t => t.Status == RewardTicketStatus.Revoked)
+            });
         }
     }
 

@@ -228,7 +228,7 @@ public class RewardTicketRepository : IRewardTicketRepository
         return summary;
     }
 
-    public async Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null)
+    public async Task<bool> TryRevokeAsync(string id, string? revokedByAdminId = null, DateTime? revokedAt = null, string? revokeReason = null)
     {
         if (!ObjectId.TryParse(id, out _))
             return false;
@@ -237,17 +237,140 @@ public class RewardTicketRepository : IRewardTicketRepository
             Builders<RewardTicket>.Filter.Eq(t => t.Id, id),
             Builders<RewardTicket>.Filter.In(t => t.Status, RewardTicketStatus.RevocableStatuses));
 
+        var update = BuildRevokeUpdate(revokedByAdminId, revokedAt ?? DateTime.UtcNow, revokeReason);
+        var result = await _context.RewardTickets.UpdateOneAsync(filter, update);
+        return result.ModifiedCount > 0;
+    }
+
+    public async Task<long> RevokeManyByIdsAsync(
+        IReadOnlyCollection<string> ids,
+        string? revokedByAdminId,
+        DateTime revokedAt,
+        string? revokeReason = null)
+    {
+        var validIds = ids.Where(id => ObjectId.TryParse(id, out _)).Distinct(StringComparer.Ordinal).ToList();
+        if (validIds.Count == 0)
+            return 0;
+
+        var filter = Builders<RewardTicket>.Filter.And(
+            Builders<RewardTicket>.Filter.In(t => t.Id, validIds),
+            Builders<RewardTicket>.Filter.In(t => t.Status, RewardTicketStatus.RevocableStatuses));
+
+        var update = BuildRevokeUpdate(revokedByAdminId, revokedAt, revokeReason);
+        var result = await _context.RewardTickets.UpdateManyAsync(filter, update);
+        return result.ModifiedCount;
+    }
+
+    public async Task<RewardTicketStatusSummary> GetStatusSummaryByIdsAsync(IReadOnlyCollection<string> ids)
+    {
+        var validObjectIds = ids
+            .Where(id => ObjectId.TryParse(id, out _))
+            .Distinct(StringComparer.Ordinal)
+            .Select(ObjectId.Parse)
+            .ToList();
+
+        if (validObjectIds.Count == 0)
+            return new RewardTicketStatusSummary();
+
+        var pipeline = new[]
+        {
+            new BsonDocument("$match", new BsonDocument("_id", new BsonDocument("$in", new BsonArray(validObjectIds)))),
+            new BsonDocument("$group", new BsonDocument
+            {
+                { "_id", "$status" },
+                { "count", new BsonDocument("$sum", 1) }
+            })
+        };
+
+        return await AggregateStatusSummaryAsync(pipeline);
+    }
+
+    public async Task<long> RevokeByBatchIdAsync(
+        string batchId,
+        string? revokedByAdminId,
+        DateTime revokedAt,
+        string? revokeReason = null)
+    {
+        if (string.IsNullOrWhiteSpace(batchId))
+            return 0;
+
+        var filter = Builders<RewardTicket>.Filter.And(
+            Builders<RewardTicket>.Filter.Eq(t => t.BatchId, batchId.Trim()),
+            Builders<RewardTicket>.Filter.In(t => t.Status, RewardTicketStatus.RevocableStatuses));
+
+        var update = BuildRevokeUpdate(revokedByAdminId, revokedAt, revokeReason);
+        var result = await _context.RewardTickets.UpdateManyAsync(filter, update);
+        return result.ModifiedCount;
+    }
+
+    public async Task<RewardTicketStatusSummary> GetStatusSummaryByBatchIdAsync(string batchId)
+    {
+        if (string.IsNullOrWhiteSpace(batchId))
+            return new RewardTicketStatusSummary();
+
+        var pipeline = new[]
+        {
+            new BsonDocument("$match", new BsonDocument("batchId", batchId.Trim())),
+            new BsonDocument("$group", new BsonDocument
+            {
+                { "_id", "$status" },
+                { "count", new BsonDocument("$sum", 1) }
+            })
+        };
+
+        return await AggregateStatusSummaryAsync(pipeline);
+    }
+
+    private static UpdateDefinition<RewardTicket> BuildRevokeUpdate(
+        string? revokedByAdminId,
+        DateTime revokedAt,
+        string? revokeReason)
+    {
         var update = Builders<RewardTicket>.Update
             .Set(t => t.Status, RewardTicketStatus.Revoked)
-            .Set(t => t.RevokedAt, revokedAt ?? DateTime.UtcNow);
+            .Set(t => t.RevokedAt, revokedAt);
 
         if (!string.IsNullOrWhiteSpace(revokedByAdminId))
         {
             update = update.Set(t => t.RevokedByAdminId, revokedByAdminId);
         }
 
-        var result = await _context.RewardTickets.UpdateOneAsync(filter, update);
-        return result.ModifiedCount > 0;
+        if (!string.IsNullOrWhiteSpace(revokeReason))
+        {
+            update = update.Set(t => t.RevokeReason, revokeReason.Trim());
+        }
+
+        return update;
+    }
+
+    private async Task<RewardTicketStatusSummary> AggregateStatusSummaryAsync(BsonDocument[] pipeline)
+    {
+        var docs = await _context.RewardTickets.Aggregate<BsonDocument>(pipeline).ToListAsync();
+        var summary = new RewardTicketStatusSummary();
+        foreach (var doc in docs)
+        {
+            if (!doc.TryGetValue("_id", out var statusVal) || !statusVal.IsString)
+                continue;
+            var count = doc.TryGetValue("count", out var countVal) ? countVal.ToInt64() : 0;
+
+            switch (statusVal.AsString.ToUpperInvariant())
+            {
+                case RewardTicketStatus.Available:
+                    summary.Available = count;
+                    break;
+                case RewardTicketStatus.Claimed:
+                    summary.Claimed = count;
+                    break;
+                case RewardTicketStatus.Redeemed:
+                    summary.Redeemed = count;
+                    break;
+                case RewardTicketStatus.Revoked:
+                    summary.Revoked = count;
+                    break;
+            }
+        }
+
+        return summary;
     }
 }
 

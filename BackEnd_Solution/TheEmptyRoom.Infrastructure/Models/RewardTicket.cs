@@ -76,6 +76,10 @@ public class RewardTicket
     [BsonElement("revokedAt")]
     [BsonIgnoreIfNull]
     public DateTime? RevokedAt { get; set; }
+
+    [BsonElement("revokeReason")]
+    [BsonIgnoreIfNull]
+    public string? RevokeReason { get; set; }
 }
 
 public sealed class RewardTicketStatusSummary
@@ -124,5 +128,24 @@ public sealed class RewardTicketAdminPageResult
     public int Page { get; init; }
     public int Limit { get; init; }
     public RewardTicketStatusSummary Summary { get; init; } = new();
+}
+
+public sealed class RewardTicketBulkRevokeResult
+{
+    public int RequestedCount { get; init; }
+    public long RevokedCount { get; init; }
+    public long SkippedCount { get; init; }
+    public long SkippedRedeemedCount { get; init; }
+    public long SkippedAlreadyRevokedCount { get; init; }
+    public long NotFoundCount { get; init; }
+}
+
+public sealed class RewardTicketBatchRevokeResult
+{
+    public string BatchId { get; init; } = string.Empty;
+    public long TotalInBatch { get; init; }
+    public long RevokedCount { get; init; }
+    public long SkippedRedeemedCount { get; init; }
+    public long SkippedAlreadyRevokedCount { get; init; }
 }
 

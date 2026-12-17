@@ -17,6 +17,10 @@ public static class RewardTicketErrorCodes
     public const string ItemAlreadyOwned = "ITEM_ALREADY_OWNED";
     public const string TicketAlreadyTerminal = "TICKET_ALREADY_TERMINAL";
     public const string InvalidQuantity = "TICKET_INVALID_QUANTITY";
+    public const string InvalidTicketIds = "TICKET_INVALID_IDS";
+    public const string InvalidBatchId = "TICKET_INVALID_BATCH_ID";
+    public const string BatchNotFound = "TICKET_BATCH_NOT_FOUND";
+    public const string BatchNoRevocable = "TICKET_BATCH_NO_REVOCABLE";
     public const string UserNotFound = "USER_NOT_FOUND";
 }
 
@@ -413,6 +417,154 @@ public class RewardTicketService : IRewardTicketService
 
         _logger.LogInformation("Admin {AdminId} revoked reward ticket {Code} (previousStatus={PreviousStatus}).", adminId, ticket.Code, previousStatus);
         return ticket;
+    }
+
+    public async Task<RewardTicketBulkRevokeResult> BulkRevokeTicketsAsync(
+        string adminId,
+        string adminUsername,
+        IReadOnlyCollection<string>? ticketIds,
+        string? reason = null)
+    {
+        var distinctIds = (ticketIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (distinctIds.Count == 0)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.InvalidTicketIds,
+                "Danh sách mã ticket cần thu hồi không được để trống.");
+        }
+
+        if (distinctIds.Count > 500)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.InvalidTicketIds,
+                "Chỉ được thu hồi tối đa 500 mã ticket trong một lần thao tác.");
+        }
+
+        var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        var revokedAt = DateTime.UtcNow;
+
+        // Atomic UpdateManyAsync: ONLY transitions AVAILABLE/CLAIMED -> REVOKED; NEVER touches REDEEMED/REVOKED.
+        var revokedCount = await _ticketRepository.RevokeManyByIdsAsync(distinctIds, adminId, revokedAt, cleanReason);
+
+        // Post-update status classification for transparent reporting (even under concurrent redeems).
+        var summary = await _ticketRepository.GetStatusSummaryByIdsAsync(distinctIds);
+        var notFoundCount = Math.Max(0, distinctIds.Count - summary.Total);
+        var skippedRedeemedCount = summary.Redeemed;
+        var skippedAlreadyRevokedCount = Math.Max(0, summary.Revoked - revokedCount);
+        var skippedCount = Math.Max(0, distinctIds.Count - revokedCount);
+
+        if (_auditLogRepository != null)
+        {
+            var idPreview = string.Join(",", distinctIds.Take(10));
+            if (distinctIds.Count > 10)
+            {
+                idPreview += $",...(+{distinctIds.Count - 10})";
+            }
+
+            await _auditLogRepository.CreateAsync(new AdminAuditLog
+            {
+                AdminId = adminId,
+                AdminUsername = adminUsername,
+                Action = AdminAuditActions.BulkRevokeTickets,
+                TargetUserId = $"BULK({distinctIds.Count})",
+                Reason = cleanReason,
+                Details = $"requestedCount={distinctIds.Count}; revokedCount={revokedCount}; skippedCount={skippedCount}; skippedRedeemed={skippedRedeemedCount}; skippedAlreadyRevoked={skippedAlreadyRevokedCount}; notFound={notFoundCount}; ids=[{idPreview}]",
+                CreatedAt = revokedAt
+            });
+        }
+
+        _logger.LogInformation(
+            "Admin {AdminId} bulk-revoked {RevokedCount}/{RequestedCount} tickets (skipped={SkippedCount}, redeemed={Redeemed}, alreadyRevoked={AlreadyRevoked}, notFound={NotFound}).",
+            adminId, revokedCount, distinctIds.Count, skippedCount, skippedRedeemedCount, skippedAlreadyRevokedCount, notFoundCount);
+
+        return new RewardTicketBulkRevokeResult
+        {
+            RequestedCount = distinctIds.Count,
+            RevokedCount = revokedCount,
+            SkippedCount = skippedCount,
+            SkippedRedeemedCount = skippedRedeemedCount,
+            SkippedAlreadyRevokedCount = skippedAlreadyRevokedCount,
+            NotFoundCount = notFoundCount
+        };
+    }
+
+    public async Task<RewardTicketBatchRevokeResult> RevokeBatchAsync(
+        string adminId,
+        string adminUsername,
+        string batchId,
+        string? reason = null)
+    {
+        var cleanBatchId = (batchId ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cleanBatchId))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.InvalidBatchId,
+                "Mã lô (batchId) không được để trống.");
+        }
+
+        var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        var revokedAt = DateTime.UtcNow;
+
+        // Atomic UpdateManyAsync on { BatchId, Status IN [AVAILABLE, CLAIMED] } (backed by ix_tickets_batch_status).
+        var revokedCount = await _ticketRepository.RevokeByBatchIdAsync(cleanBatchId, adminId, revokedAt, cleanReason);
+
+        var summary = await _ticketRepository.GetStatusSummaryByBatchIdAsync(cleanBatchId);
+        if (summary.Total == 0)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status404NotFound,
+                RewardTicketErrorCodes.BatchNotFound,
+                $"Không tìm thấy lô mã quà tặng '{cleanBatchId}'.");
+        }
+
+        var skippedRedeemedCount = summary.Redeemed;
+        var skippedAlreadyRevokedCount = Math.Max(0, summary.Revoked - revokedCount);
+
+        var result = new RewardTicketBatchRevokeResult
+        {
+            BatchId = cleanBatchId,
+            TotalInBatch = summary.Total,
+            RevokedCount = revokedCount,
+            SkippedRedeemedCount = skippedRedeemedCount,
+            SkippedAlreadyRevokedCount = skippedAlreadyRevokedCount
+        };
+
+        if (revokedCount == 0)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status409Conflict,
+                RewardTicketErrorCodes.BatchNoRevocable,
+                $"Lô '{cleanBatchId}' không còn mã nào có thể thu hồi (đã sử dụng: {skippedRedeemedCount}, đã thu hồi trước đó: {skippedAlreadyRevokedCount}).",
+                dataPayload: result);
+        }
+
+        if (_auditLogRepository != null)
+        {
+            await _auditLogRepository.CreateAsync(new AdminAuditLog
+            {
+                AdminId = adminId,
+                AdminUsername = adminUsername,
+                Action = AdminAuditActions.RevokeTicketBatch,
+                TargetUserId = cleanBatchId,
+                Reason = cleanReason,
+                Details = $"batchId={cleanBatchId}; revokedCount={revokedCount}; totalInBatch={summary.Total}; skippedRedeemed={skippedRedeemedCount}; skippedAlreadyRevoked={skippedAlreadyRevokedCount}",
+                CreatedAt = revokedAt
+            });
+        }
+
+        _logger.LogInformation(
+            "Admin {AdminId} revoked batch {BatchId}: revoked={RevokedCount}/{TotalInBatch} (redeemed={Redeemed}, alreadyRevoked={AlreadyRevoked}).",
+            adminId, cleanBatchId, revokedCount, summary.Total, skippedRedeemedCount, skippedAlreadyRevokedCount);
+
+        return result;
     }
 }
 

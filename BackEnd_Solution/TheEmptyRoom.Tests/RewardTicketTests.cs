@@ -455,5 +455,187 @@ public class RewardTicketTests
 
         Assert.Equal(HttpStatusCode.TooManyRequests, eleventhStatus);
     }
+
+    [Fact]
+    public async Task AdminBulkRevokeTickets_HandlesMixedStatusesDuplicatesLimitsAndAuditLog()
+    {
+        using var factory = new WebPlatformTestFactory();
+        var admin = factory.SeedUser("admin_bulk", "abulk@ter.com", "AdminPass123!", role: "admin");
+        var p1 = factory.SeedUser("p_bulk_1", "pb1@ter.com", "Password123!");
+        var p2 = factory.SeedUser("p_bulk_2", "pb2@ter.com", "Password123!");
+        factory.SeedSkin("aria", "Aria", price: 50000m, status: "active");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, admin.Username, "AdminPass123!");
+        var p1Token = await LoginAndGetTokenAsync(client, p1.Username, "Password123!");
+        var p2Token = await LoginAndGetTokenAsync(client, p2.Username, "Password123!");
+
+        // Auth guards: 401 anonymous, 403 non-admin
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/admin/tickets/revoke-bulk", new BulkRevokeTicketsRequest { TicketIds = new List<string> { "507f1f77bcf86cd799439011" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-bulk", p1Token, new BulkRevokeTicketsRequest { TicketIds = new List<string> { "507f1f77bcf86cd799439011" } }))).StatusCode);
+
+        // Validation guards: empty list & >500 IDs -> 400 TICKET_INVALID_IDS
+        var emptyRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-bulk", adminToken, new BulkRevokeTicketsRequest { TicketIds = new List<string>() }));
+        Assert.Equal(HttpStatusCode.BadRequest, emptyRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.InvalidTicketIds, (await emptyRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        var overLimitIds = Enumerable.Range(0, 501).Select(_ => ObjectId.GenerateNewId().ToString()).ToList();
+        var overLimitRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-bulk", adminToken, new BulkRevokeTicketsRequest { TicketIds = overLimitIds }));
+        Assert.Equal(HttpStatusCode.BadRequest, overLimitRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.InvalidTicketIds, (await overLimitRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        // Generate 4 tickets -> create 1 REDEEMED, 1 CLAIMED, 1 REVOKED, 1 AVAILABLE
+        var genBody = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 4, Note = "Mixed Bulk" })))
+            .Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts);
+        var codes = genBody!.Data!.Codes;
+
+        // Ticket 0: CLAIMED by p1 then REDEEMED for "aria"
+        var t0 = await factory.RewardTickets.GetByCodeAsync(codes[0]);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", p1Token, new RedeemTicketRequest { Code = codes[0], ItemKey = "aria" }))).StatusCode);
+
+        // Ticket 1: CLAIMED by p2 (still unused)
+        var claimRes = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", p2Token)))
+            .Content.ReadFromJsonAsync<ApiResponse<ClaimTicketResponse>>(JsonOpts);
+        var tClaimed = await factory.RewardTickets.GetByCodeAsync(claimRes!.Data!.Code!);
+
+        // Pick one remaining AVAILABLE ticket to pre-revoke, leave the other AVAILABLE
+        var allTickets = (await factory.RewardTickets.GetPagedAsync(null, null, 1, 20)).Items;
+        var availableTickets = allTickets.Where(t => t.Status == RewardTicketStatus.Available).ToList();
+        Assert.Equal(2, availableTickets.Count);
+        var tAlreadyRevoked = availableTickets[0];
+        var tAvailable = availableTickets[1];
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{tAlreadyRevoked.Id}/revoke", adminToken))).StatusCode);
+
+        var missingId = ObjectId.GenerateNewId().ToString();
+
+        // Bulk revoke with duplicate IDs + mixed statuses + missing ID
+        var bulkRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-bulk", adminToken, new BulkRevokeTicketsRequest
+        {
+            TicketIds = new List<string>
+            {
+                tAvailable.Id!,
+                tAvailable.Id!, // duplicate -> must be deduplicated
+                tClaimed!.Id!,
+                t0!.Id!,        // REDEEMED -> must NEVER be modified
+                tAlreadyRevoked.Id!, // already REVOKED -> skipped
+                missingId       // not found -> skipped
+            },
+            Reason = "Thu hồi sự kiện test"
+        }));
+
+        Assert.Equal(HttpStatusCode.OK, bulkRes.StatusCode);
+        var bulkBody = await bulkRes.Content.ReadFromJsonAsync<ApiResponse<BulkRevokeTicketsResponse>>(JsonOpts);
+        Assert.NotNull(bulkBody?.Data);
+        Assert.Equal(5, bulkBody!.Data!.RequestedCount);
+        Assert.Equal(2, bulkBody.Data.RevokedCount);
+        Assert.Equal(3, bulkBody.Data.SkippedCount);
+        Assert.Equal(1, bulkBody.Data.SkippedRedeemedCount);
+        Assert.Equal(1, bulkBody.Data.SkippedAlreadyRevokedCount);
+        Assert.Equal(1, bulkBody.Data.NotFoundCount);
+
+        // Verify AVAILABLE & CLAIMED are now REVOKED with metadata, while REDEEMED is completely untouched!
+        var dbAvail = await factory.RewardTickets.GetByIdAsync(tAvailable.Id!);
+        var dbClaimed = await factory.RewardTickets.GetByIdAsync(tClaimed.Id!);
+        var dbRedeemed = await factory.RewardTickets.GetByIdAsync(t0.Id!);
+
+        Assert.Equal(RewardTicketStatus.Revoked, dbAvail!.Status);
+        Assert.Equal(admin.Id, dbAvail.RevokedByAdminId);
+        Assert.Equal("Thu hồi sự kiện test", dbAvail.RevokeReason);
+        Assert.NotNull(dbAvail.RevokedAt);
+
+        Assert.Equal(RewardTicketStatus.Revoked, dbClaimed!.Status);
+        Assert.Equal(admin.Id, dbClaimed.RevokedByAdminId);
+
+        Assert.Equal(RewardTicketStatus.Redeemed, dbRedeemed!.Status);
+        Assert.Equal(p1.Id, dbRedeemed.RedeemedByUserId);
+        Assert.Equal("aria", dbRedeemed.RedeemedItemKey);
+        Assert.Null(dbRedeemed.RevokedAt);
+
+        // Verify AuditLog recorded BULK_REVOKE_TICKETS
+        var logs = await factory.AdminAuditLogs.GetRecentAsync();
+        Assert.Contains(logs, l => l.Action == AdminAuditActions.BulkRevokeTickets && l.AdminId == admin.Id && l.Reason == "Thu hồi sự kiện test");
+    }
+
+    [Fact]
+    public async Task AdminRevokeBatch_RevokesOnlyUnredeemedInBatch_Handles404And409AndAuditLog()
+    {
+        using var factory = new WebPlatformTestFactory();
+        var admin = factory.SeedUser("admin_batch", "abatch@ter.com", "AdminPass123!", role: "admin");
+        var p1 = factory.SeedUser("p_batch_1", "pbat1@ter.com", "Password123!");
+        var p2 = factory.SeedUser("p_batch_2", "pbat2@ter.com", "Password123!");
+        factory.SeedSkin("soldier", "Soldier", price: 60000m, status: "active");
+
+        var client = factory.CreateClient();
+        var adminToken = await LoginAndGetTokenAsync(client, admin.Username, "AdminPass123!");
+        var p1Token = await LoginAndGetTokenAsync(client, p1.Username, "Password123!");
+        var p2Token = await LoginAndGetTokenAsync(client, p2.Username, "Password123!");
+
+        // Auth guards + validation guard (empty batchId -> 400) + missing batch -> 404 TICKET_BATCH_NOT_FOUND
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync("/api/admin/tickets/revoke-batch", new RevokeBatchTicketsRequest { BatchId = "BATCH-X" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-batch", p1Token, new RevokeBatchTicketsRequest { BatchId = "BATCH-X" }))).StatusCode);
+
+        var emptyBatchRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-batch", adminToken, new RevokeBatchTicketsRequest { BatchId = "   " }));
+        Assert.Equal(HttpStatusCode.BadRequest, emptyBatchRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.InvalidBatchId, (await emptyBatchRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        var notFoundRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-batch", adminToken, new RevokeBatchTicketsRequest { BatchId = "BATCH-DOES-NOT-EXIST" }));
+        Assert.Equal(HttpStatusCode.NotFound, notFoundRes.StatusCode);
+        Assert.Equal(RewardTicketErrorCodes.BatchNotFound, (await notFoundRes.Content.ReadFromJsonAsync<ApiResponse<object>>(JsonOpts))!.ErrorCode);
+
+        // Generate Batch A (4 tickets) and Batch B (2 tickets)
+        var batchAGen = (await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 4, Note = "Batch A" })))
+            .Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts))!.Data!;
+        var batchBGen = (await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/generate", adminToken, new GenerateTicketsRequest { Quantity = 2, Note = "Batch B" })))
+            .Content.ReadFromJsonAsync<ApiResponse<GenerateTicketsResponse>>(JsonOpts))!.Data!;
+
+        // In Batch A: 1 REDEEMED, 1 CLAIMED, 1 pre-REVOKED, 1 AVAILABLE
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/redeem", p1Token, new RedeemTicketRequest { Code = batchAGen.Codes[0], ItemKey = "soldier" }))).StatusCode);
+        var claimedRes = await (await client.SendAsync(Authorized(HttpMethod.Post, "/api/tickets/claim", p2Token)))
+            .Content.ReadFromJsonAsync<ApiResponse<ClaimTicketResponse>>(JsonOpts);
+        Assert.Equal(batchAGen.Codes[1], claimedRes!.Data!.Code);
+        var preRevokeTarget = await factory.RewardTickets.GetByCodeAsync(batchAGen.Codes[2]);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(Authorized(HttpMethod.Patch, $"/api/admin/tickets/{preRevokeTarget!.Id}/revoke", adminToken))).StatusCode);
+
+        // Revoke Batch A -> must revoke ONLY the 2 revocable tickets (1 CLAIMED + 1 AVAILABLE), leave 1 REDEEMED untouched, leave Batch B untouched!
+        var revokeBatchRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-batch", adminToken, new RevokeBatchTicketsRequest
+        {
+            BatchId = batchAGen.BatchId,
+            Reason = "Hết hạn đợt phát quà"
+        }));
+
+        Assert.Equal(HttpStatusCode.OK, revokeBatchRes.StatusCode);
+        var revokeBatchBody = await revokeBatchRes.Content.ReadFromJsonAsync<ApiResponse<RevokeBatchTicketsResponse>>(JsonOpts);
+        Assert.Equal(batchAGen.BatchId, revokeBatchBody!.Data!.BatchId);
+        Assert.Equal(4, revokeBatchBody.Data.TotalInBatch);
+        Assert.Equal(2, revokeBatchBody.Data.RevokedCount);
+        Assert.Equal(1, revokeBatchBody.Data.SkippedRedeemedCount);
+        Assert.Equal(1, revokeBatchBody.Data.SkippedAlreadyRevokedCount);
+
+        // Verify REDEEMED ticket in Batch A is intact & Batch B tickets are still AVAILABLE
+        Assert.Equal(RewardTicketStatus.Redeemed, (await factory.RewardTickets.GetByCodeAsync(batchAGen.Codes[0]))!.Status);
+        Assert.Equal(RewardTicketStatus.Revoked, (await factory.RewardTickets.GetByCodeAsync(batchAGen.Codes[1]))!.Status);
+        Assert.Equal(RewardTicketStatus.Revoked, (await factory.RewardTickets.GetByCodeAsync(batchAGen.Codes[3]))!.Status);
+        Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(batchBGen.Codes[0]))!.Status);
+        Assert.Equal(RewardTicketStatus.Available, (await factory.RewardTickets.GetByCodeAsync(batchBGen.Codes[1]))!.Status);
+
+        // Calling revoke-batch again on Batch A -> 409 Conflict TICKET_BATCH_NO_REVOCABLE with batch stats
+        var secondRevokeRes = await client.SendAsync(Authorized(HttpMethod.Post, "/api/admin/tickets/revoke-batch", adminToken, new RevokeBatchTicketsRequest { BatchId = batchAGen.BatchId }));
+        Assert.Equal(HttpStatusCode.Conflict, secondRevokeRes.StatusCode);
+        var secondRevokeBody = await secondRevokeRes.Content.ReadFromJsonAsync<ApiResponse<RevokeBatchTicketsResponse>>(JsonOpts);
+        Assert.Equal(RewardTicketErrorCodes.BatchNoRevocable, secondRevokeBody!.ErrorCode);
+        Assert.Equal(4, secondRevokeBody.Data!.TotalInBatch);
+        Assert.Equal(0, secondRevokeBody.Data.RevokedCount);
+        Assert.Equal(1, secondRevokeBody.Data.SkippedRedeemedCount);
+        Assert.Equal(3, secondRevokeBody.Data.SkippedAlreadyRevokedCount);
+
+        // Verify AuditLog recorded REVOKE_TICKET_BATCH & actions endpoint exposes both new actions
+        var logs = await factory.AdminAuditLogs.GetRecentAsync();
+        Assert.Contains(logs, l => l.Action == AdminAuditActions.RevokeTicketBatch && l.TargetUserId == batchAGen.BatchId);
+
+        var actionsRes = await client.SendAsync(Authorized(HttpMethod.Get, "/api/admin/audit-logs/actions", adminToken));
+        var actions = (await actionsRes.Content.ReadFromJsonAsync<ApiResponse<List<string>>>(JsonOpts))!.Data!;
+        Assert.Contains(AdminAuditActions.BulkRevokeTickets, actions);
+        Assert.Contains(AdminAuditActions.RevokeTicketBatch, actions);
+    }
 }
 

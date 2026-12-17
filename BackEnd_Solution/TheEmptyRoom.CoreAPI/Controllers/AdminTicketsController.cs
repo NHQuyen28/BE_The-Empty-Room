@@ -136,6 +136,132 @@ public class AdminTicketsController : ControllerBase
         }
     }
 
+    [HttpPost("revoke-bulk")]
+    [ProducesResponseType(typeof(ApiResponse<BulkRevokeTicketsResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> BulkRevokeTickets([FromBody] BulkRevokeTicketsRequest request)
+    {
+        var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system";
+        var adminUsername = User.FindFirstValue(ClaimTypes.Name) ?? "admin";
+
+        try
+        {
+            var result = await _ticketService.BulkRevokeTicketsAsync(
+                adminId,
+                adminUsername,
+                request.TicketIds,
+                request.Reason);
+
+            var response = new BulkRevokeTicketsResponse
+            {
+                RequestedCount = result.RequestedCount,
+                RevokedCount = result.RevokedCount,
+                SkippedCount = result.SkippedCount,
+                SkippedRedeemedCount = result.SkippedRedeemedCount,
+                SkippedAlreadyRevokedCount = result.SkippedAlreadyRevokedCount,
+                NotFoundCount = result.NotFoundCount
+            };
+
+            var message = result.SkippedCount > 0
+                ? $"Đã thu hồi {result.RevokedCount}/{result.RequestedCount} mã quà tặng (bỏ qua {result.SkippedCount} mã)."
+                : $"Đã thu hồi thành công {result.RevokedCount} mã quà tặng.";
+
+            return Ok(ApiResponse<BulkRevokeTicketsResponse>.Ok(response, message));
+        }
+        catch (RewardTicketException ex)
+        {
+            return StatusCode(
+                ex.StatusCode,
+                new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = ex.Message,
+                    Errors = new List<string> { ex.Message },
+                    ErrorCode = ex.ErrorCode,
+                    TraceId = HttpContext.TraceIdentifier,
+                    Data = ex.DataPayload
+                });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error bulk-revoking tickets by admin {AdminId}. TraceId={TraceId}", adminId, HttpContext.TraceIdentifier);
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail(
+                    "Đã xảy ra lỗi khi thu hồi hàng loạt mã quà tặng.",
+                    errorCode: AuthErrorCodes.InternalServerError,
+                    traceId: HttpContext.TraceIdentifier));
+        }
+    }
+
+    [HttpPost("revoke-batch")]
+    [ProducesResponseType(typeof(ApiResponse<RevokeBatchTicketsResponse>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RevokeBatch([FromBody] RevokeBatchTicketsRequest request)
+    {
+        var adminId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "system";
+        var adminUsername = User.FindFirstValue(ClaimTypes.Name) ?? "admin";
+
+        try
+        {
+            var result = await _ticketService.RevokeBatchAsync(
+                adminId,
+                adminUsername,
+                request.BatchId,
+                request.Reason);
+
+            var response = new RevokeBatchTicketsResponse
+            {
+                BatchId = result.BatchId,
+                TotalInBatch = result.TotalInBatch,
+                RevokedCount = result.RevokedCount,
+                SkippedRedeemedCount = result.SkippedRedeemedCount,
+                SkippedAlreadyRevokedCount = result.SkippedAlreadyRevokedCount
+            };
+
+            return Ok(ApiResponse<RevokeBatchTicketsResponse>.Ok(
+                response,
+                $"Đã thu hồi {result.RevokedCount}/{result.TotalInBatch} mã trong lô '{result.BatchId}'."));
+        }
+        catch (RewardTicketException ex)
+        {
+            object? payload = ex.DataPayload is RewardTicketBatchRevokeResult batchResult
+                ? new RevokeBatchTicketsResponse
+                {
+                    BatchId = batchResult.BatchId,
+                    TotalInBatch = batchResult.TotalInBatch,
+                    RevokedCount = batchResult.RevokedCount,
+                    SkippedRedeemedCount = batchResult.SkippedRedeemedCount,
+                    SkippedAlreadyRevokedCount = batchResult.SkippedAlreadyRevokedCount
+                }
+                : ex.DataPayload;
+
+            return StatusCode(
+                ex.StatusCode,
+                new ApiResponse<object>
+                {
+                    Success = false,
+                    Message = ex.Message,
+                    Errors = new List<string> { ex.Message },
+                    ErrorCode = ex.ErrorCode,
+                    TraceId = HttpContext.TraceIdentifier,
+                    Data = payload
+                });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error revoking batch {BatchId} by admin {AdminId}. TraceId={TraceId}", request.BatchId, adminId, HttpContext.TraceIdentifier);
+            return StatusCode(
+                StatusCodes.Status500InternalServerError,
+                ApiResponse<object>.Fail(
+                    "Đã xảy ra lỗi khi thu hồi lô mã quà tặng.",
+                    errorCode: AuthErrorCodes.InternalServerError,
+                    traceId: HttpContext.TraceIdentifier));
+        }
+    }
+
     private static AdminTicketItemResponse MapToAdminTicketItem(RewardTicket ticket) => new()
     {
         Id = ticket.Id ?? string.Empty,
@@ -153,7 +279,8 @@ public class AdminTicketsController : ControllerBase
         RedeemedAt = ticket.RedeemedAt,
         RedeemedItemKey = ticket.RedeemedItemKey,
         RevokedByAdminId = ticket.RevokedByAdminId,
-        RevokedAt = ticket.RevokedAt
+        RevokedAt = ticket.RevokedAt,
+        RevokeReason = ticket.RevokeReason
     };
 }
 
