@@ -25,14 +25,16 @@ public class RewardTicketRepository : IRewardTicketRepository
         _context = context;
     }
 
-    public async Task<RewardTicket?> GetByIdAsync(string id)
+    public async Task<RewardTicket?> GetByIdAsync(string id, IClientSessionHandle? session = null)
     {
         if (!ObjectId.TryParse(id, out _))
             return null;
 
-        return await _context.RewardTickets
-            .Find(t => t.Id == id)
-            .FirstOrDefaultAsync();
+        var filter = Builders<RewardTicket>.Filter.Eq(t => t.Id, id);
+        var query = session is not null
+            ? _context.RewardTickets.Find(session, filter)
+            : _context.RewardTickets.Find(filter);
+        return await query.FirstOrDefaultAsync();
     }
 
     public async Task<RewardTicket?> GetByCodeAsync(string code, IClientSessionHandle? session = null)
@@ -61,6 +63,85 @@ public class RewardTicketRepository : IRewardTicketRepository
             ? _context.RewardTickets.Find(session, filter)
             : _context.RewardTickets.Find(filter);
         return await query.FirstOrDefaultAsync();
+    }
+
+    public async Task<List<RewardTicket>> GetAllActiveClaimedByUserAsync(string userId, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return new List<RewardTicket>();
+
+        var filter = Builders<RewardTicket>.Filter.And(
+            Builders<RewardTicket>.Filter.Eq(t => t.ClaimedByUserId, userId),
+            Builders<RewardTicket>.Filter.Eq(t => t.Status, RewardTicketStatus.Claimed));
+
+        var query = session is not null
+            ? _context.RewardTickets.Find(session, filter)
+            : _context.RewardTickets.Find(filter);
+
+        return await query
+            .Sort(Builders<RewardTicket>.Sort.Descending(t => t.ClaimedAt).Descending(t => t.Id))
+            .ToListAsync();
+    }
+
+    public async Task<RewardTicket?> TryTransferOwnershipAsync(
+        string? ticketId,
+        string? code,
+        string fromUserId,
+        string fromUsername,
+        string toUserId,
+        string toUsername,
+        DateTime transferredAt,
+        IClientSessionHandle? session = null)
+    {
+        var fb = Builders<RewardTicket>.Filter;
+        FilterDefinition<RewardTicket> identityFilter;
+
+        if (!string.IsNullOrWhiteSpace(ticketId) && ObjectId.TryParse(ticketId.Trim(), out _))
+        {
+            identityFilter = fb.Eq(t => t.Id, ticketId.Trim());
+        }
+        else if (!string.IsNullOrWhiteSpace(code))
+        {
+            identityFilter = fb.Eq(t => t.Code, code.Trim().ToUpperInvariant());
+        }
+        else
+        {
+            return null;
+        }
+
+        var filter = fb.And(
+            identityFilter,
+            fb.Eq(t => t.Status, RewardTicketStatus.Claimed),
+            fb.Eq(t => t.ClaimedByUserId, fromUserId));
+
+        var update = Builders<RewardTicket>.Update
+            .Set(t => t.ClaimedByUserId, toUserId)
+            .Set(t => t.ClaimedByUsername, toUsername)
+            .Set(t => t.ClaimedAt, transferredAt)
+            .Set(t => t.LastGiftedByUserId, fromUserId)
+            .Set(t => t.LastGiftedByUsername, fromUsername)
+            .Set(t => t.LastGiftedAt, transferredAt)
+            .Inc(t => t.TransferCount, 1);
+
+        var options = new FindOneAndUpdateOptions<RewardTicket>
+        {
+            ReturnDocument = ReturnDocument.After
+        };
+
+        try
+        {
+            return session is not null
+                ? await _context.RewardTickets.FindOneAndUpdateAsync(session, filter, update, options)
+                : await _context.RewardTickets.FindOneAndUpdateAsync(filter, update, options);
+        }
+        catch (MongoCommandException ex) when (ex.Code == 11000)
+        {
+            throw new DuplicateActiveTicketClaimException("Recipient already holds an active claimed ticket.", ex);
+        }
+        catch (MongoWriteException ex) when (ex.WriteError?.Code == 11000 || ex.WriteError?.Category == ServerErrorCategory.DuplicateKey)
+        {
+            throw new DuplicateActiveTicketClaimException("Recipient already holds an active claimed ticket.", ex);
+        }
     }
 
     /// <summary>
@@ -111,9 +192,16 @@ public class RewardTicketRepository : IRewardTicketRepository
         var normalizedCode = code.Trim().ToUpperInvariant();
         var normalizedItemKey = itemKey.Trim().ToLowerInvariant();
 
-        var filter = Builders<RewardTicket>.Filter.And(
-            Builders<RewardTicket>.Filter.Eq(t => t.Code, normalizedCode),
-            Builders<RewardTicket>.Filter.In(t => t.Status, RewardTicketStatus.RedeemableStatuses));
+        // Atomic ownership guard: AVAILABLE tickets can be redeemed by anyone,
+        // while CLAIMED tickets can ONLY be redeemed by their current ClaimedByUserId owner.
+        var fb = Builders<RewardTicket>.Filter;
+        var filter = fb.And(
+            fb.Eq(t => t.Code, normalizedCode),
+            fb.Or(
+                fb.Eq(t => t.Status, RewardTicketStatus.Available),
+                fb.And(
+                    fb.Eq(t => t.Status, RewardTicketStatus.Claimed),
+                    fb.Eq(t => t.ClaimedByUserId, userId))));
 
         var update = Builders<RewardTicket>.Update
             .Set(t => t.Status, RewardTicketStatus.Redeemed)

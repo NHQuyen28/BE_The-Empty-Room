@@ -37,4 +37,6 @@ public interface IUserRepository
     Task<long> GetPayingUsersCountAsync();
     Task<Dictionary<string, long>> GetDailyNewUsersAsync(DateTime startUtc, string timeZoneOffset = "+07:00");
     Task<List<User>> GetRecentUsersAsync(int limit);
+    Task<List<User>> GetByIdsAsync(IReadOnlyCollection<string> ids);
+    Task<List<User>> SearchActiveByUsernameAsync(string keyword, string excludeUserId, int limit);
 }

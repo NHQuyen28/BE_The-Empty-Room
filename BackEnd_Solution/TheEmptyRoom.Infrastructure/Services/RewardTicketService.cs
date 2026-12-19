@@ -21,6 +21,11 @@ public static class RewardTicketErrorCodes
     public const string InvalidBatchId = "TICKET_INVALID_BATCH_ID";
     public const string BatchNotFound = "TICKET_BATCH_NOT_FOUND";
     public const string BatchNoRevocable = "TICKET_BATCH_NO_REVOCABLE";
+    public const string NotFriends = "NOT_FRIENDS";
+    public const string TicketSelfTransfer = "TICKET_SELF_TRANSFER";
+    public const string RecipientNotAvailable = "RECIPIENT_NOT_AVAILABLE";
+    public const string TicketNotOwned = "TICKET_NOT_OWNED";
+    public const string FriendAlreadyHasTicket = "FRIEND_ALREADY_HAS_TICKET";
     public const string UserNotFound = "USER_NOT_FOUND";
 }
 
@@ -34,6 +39,8 @@ public class RewardTicketService : IRewardTicketService
     private readonly ISkinRepository _skinRepository;
     private readonly IMongoTransactionRunner _transactionRunner;
     private readonly IAdminAuditLogRepository? _auditLogRepository;
+    private readonly IFriendshipRepository? _friendshipRepository;
+    private readonly ITicketTransferRepository? _transferRepository;
     private readonly ILogger<RewardTicketService> _logger;
 
     public RewardTicketService(
@@ -42,7 +49,9 @@ public class RewardTicketService : IRewardTicketService
         ISkinRepository skinRepository,
         IMongoTransactionRunner transactionRunner,
         ILogger<RewardTicketService> logger,
-        IAdminAuditLogRepository? auditLogRepository = null)
+        IAdminAuditLogRepository? auditLogRepository = null,
+        IFriendshipRepository? friendshipRepository = null,
+        ITicketTransferRepository? transferRepository = null)
     {
         _ticketRepository = ticketRepository;
         _userRepository = userRepository;
@@ -50,6 +59,8 @@ public class RewardTicketService : IRewardTicketService
         _transactionRunner = transactionRunner;
         _logger = logger;
         _auditLogRepository = auditLogRepository;
+        _friendshipRepository = friendshipRepository;
+        _transferRepository = transferRepository;
     }
 
     internal static string GenerateTicketCode() =>
@@ -138,8 +149,25 @@ public class RewardTicketService : IRewardTicketService
             HasKey = true,
             Status = "HAS_UNUSED_KEY",
             Code = existing.Code,
-            ClaimedAt = existing.ClaimedAt
+            ClaimedAt = existing.ClaimedAt,
+            GiftedByUsername = existing.LastGiftedByUsername,
+            GiftedAt = existing.LastGiftedAt
         };
+    }
+
+    public async Task<List<MyTicketItem>> GetMyTicketsAsync(string userId)
+    {
+        var tickets = await _ticketRepository.GetAllActiveClaimedByUserAsync(userId);
+        return tickets.Select(t => new MyTicketItem
+        {
+            TicketId = t.Id ?? string.Empty,
+            Code = t.Code,
+            ClaimedAt = t.ClaimedAt,
+            GiftedByUserId = t.LastGiftedByUserId,
+            GiftedByUsername = t.LastGiftedByUsername,
+            GiftedAt = t.LastGiftedAt,
+            TransferCount = t.TransferCount
+        }).ToList();
     }
 
     public async Task<RewardTicketRedeemResult> RedeemTicketAsync(
@@ -199,6 +227,17 @@ public class RewardTicketService : IRewardTicketService
                     StatusCodes.Status400BadRequest,
                     RewardTicketErrorCodes.TicketRevoked,
                     "Mã quà tặng này đã bị thu hồi và không còn hiệu lực.");
+            }
+
+            // If ticket is CLAIMED by another user (e.g., gifted away), only its current holder can redeem it.
+            if (string.Equals(ticket.Status, RewardTicketStatus.Claimed, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(ticket.ClaimedByUserId) &&
+                !string.Equals(ticket.ClaimedByUserId, userId, StringComparison.Ordinal))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status403Forbidden,
+                    RewardTicketErrorCodes.TicketNotOwned,
+                    "Mã quà tặng này hiện thuộc sở hữu của một tài khoản khác.");
             }
 
             var skin = await _skinRepository.GetByKeyAsync(resolvedItemKey, session);
@@ -272,6 +311,196 @@ public class RewardTicketService : IRewardTicketService
             userId, result.Code, result.ItemKey);
 
         return result;
+    }
+
+    public async Task<SendTicketToFriendResult> SendTicketToFriendAsync(
+        string currentUserId,
+        string currentUsername,
+        string? ticketId,
+        string? code,
+        string friendUserId,
+        string? message)
+    {
+        if (_friendshipRepository is null || _transferRepository is null)
+            throw new InvalidOperationException("Friendship and transfer repositories are not configured.");
+
+        var cleanFriendId = (friendUserId ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cleanFriendId))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.RecipientNotAvailable,
+                "Vui lòng chọn bạn bè để tặng mã quà tặng.");
+        }
+
+        if (string.Equals(cleanFriendId, currentUserId, StringComparison.Ordinal))
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.TicketSelfTransfer,
+                "Bạn không thể tự tặng mã quà tặng cho chính mình.");
+        }
+
+        var cleanTicketId = string.IsNullOrWhiteSpace(ticketId) ? null : ticketId.Trim();
+        var cleanCode = string.IsNullOrWhiteSpace(code) ? null : code.Trim().ToUpperInvariant();
+        if (cleanTicketId is null && cleanCode is null)
+        {
+            throw new RewardTicketException(
+                StatusCodes.Status400BadRequest,
+                RewardTicketErrorCodes.TicketNotFound,
+                "Vui lòng cung cấp ticketId hoặc code cần tặng.");
+        }
+
+        var cleanMessage = string.IsNullOrWhiteSpace(message) ? null : message.Trim();
+        if (cleanMessage is not null && cleanMessage.Length > 120)
+        {
+            cleanMessage = cleanMessage[..120];
+        }
+
+        async Task<SendTicketToFriendResult> ExecuteTransferAsync(IClientSessionHandle? session, CancellationToken _)
+        {
+            // 1. Verify ACCEPTED friendship
+            var areFriends = await _friendshipRepository.AreFriendsAsync(currentUserId, cleanFriendId, session);
+            if (!areFriends)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status403Forbidden,
+                    RewardTicketErrorCodes.NotFriends,
+                    "Bạn chỉ có thể tặng mã quà tặng cho người đã kết bạn.");
+            }
+
+            // 2. Verify recipient exists & is ACTIVE
+            var friendUser = await _userRepository.GetByIdAsync(cleanFriendId, session);
+            if (friendUser is null || !string.Equals(friendUser.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status400BadRequest,
+                    RewardTicketErrorCodes.RecipientNotAvailable,
+                    "Tài khoản người nhận hiện không khả dụng.");
+            }
+
+            // 3. Option (b) guard: check if recipient already holds an active CLAIMED ticket
+            var friendExistingTicket = await _ticketRepository.GetActiveClaimedByUserAsync(cleanFriendId, session);
+            if (friendExistingTicket is not null)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.FriendAlreadyHasTicket,
+                    $"Người chơi '{friendUser.Username}' hiện đã có 1 mã quà tặng chưa sử dụng.");
+            }
+
+            // 4. Atomic ownership transfer via FindOneAndUpdateAsync
+            var transferredAt = DateTime.UtcNow;
+            RewardTicket? transferred;
+            try
+            {
+                transferred = await _ticketRepository.TryTransferOwnershipAsync(
+                    cleanTicketId,
+                    cleanCode,
+                    currentUserId,
+                    currentUsername,
+                    cleanFriendId,
+                    friendUser.Username,
+                    transferredAt,
+                    session);
+            }
+            catch (DuplicateActiveTicketClaimException)
+            {
+                throw new RewardTicketException(
+                    StatusCodes.Status409Conflict,
+                    RewardTicketErrorCodes.FriendAlreadyHasTicket,
+                    $"Người chơi '{friendUser.Username}' hiện đã có 1 mã quà tặng chưa sử dụng.");
+            }
+
+            if (transferred is null)
+            {
+                var inspected = cleanTicketId is not null
+                    ? await _ticketRepository.GetByIdAsync(cleanTicketId, session)
+                    : await _ticketRepository.GetByCodeAsync(cleanCode!, session);
+
+                if (inspected is null)
+                {
+                    throw new RewardTicketException(
+                        StatusCodes.Status404NotFound,
+                        RewardTicketErrorCodes.TicketNotFound,
+                        "Không tìm thấy mã quà tặng.");
+                }
+
+                if (string.Equals(inspected.Status, RewardTicketStatus.Redeemed, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new RewardTicketException(
+                        StatusCodes.Status409Conflict,
+                        RewardTicketErrorCodes.TicketAlreadyUsed,
+                        "Mã quà tặng này đã được sử dụng và không thể tặng.");
+                }
+
+                if (string.Equals(inspected.Status, RewardTicketStatus.Revoked, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new RewardTicketException(
+                        StatusCodes.Status409Conflict,
+                        RewardTicketErrorCodes.TicketRevoked,
+                        "Mã quà tặng này đã bị thu hồi và không thể tặng.");
+                }
+
+                throw new RewardTicketException(
+                    StatusCodes.Status403Forbidden,
+                    RewardTicketErrorCodes.TicketNotOwned,
+                    "Bạn không phải chủ sở hữu của mã quà tặng này.");
+            }
+
+            // 5. Record immutable transfer audit entry inside the SAME MongoDB transaction
+            await _transferRepository.InsertAsync(new TicketTransfer
+            {
+                TicketId = transferred.Id ?? string.Empty,
+                TicketCode = transferred.Code,
+                FromUserId = currentUserId,
+                FromUsername = currentUsername,
+                ToUserId = cleanFriendId,
+                ToUsername = friendUser.Username,
+                Message = cleanMessage,
+                TransferredAt = transferredAt
+            }, session);
+
+            return new SendTicketToFriendResult
+            {
+                TicketId = transferred.Id ?? string.Empty,
+                Code = transferred.Code,
+                ToUserId = cleanFriendId,
+                ToUsername = friendUser.Username,
+                Message = cleanMessage,
+                TransferredAt = transferredAt
+            };
+        }
+
+        var result = await _transactionRunner.ExecuteInTransactionAsync(ExecuteTransferAsync);
+
+        _logger.LogInformation(
+            "User {FromUserId} gifted reward ticket {Code} to friend {ToUserId}.",
+            currentUserId, result.Code, result.ToUserId);
+
+        return result;
+    }
+
+    public async Task<TicketTransferPageResult> GetTransfersAsync(
+        string currentUserId,
+        string? type = "all",
+        int page = 1,
+        int limit = 20)
+    {
+        if (_transferRepository is null)
+            return new TicketTransferPageResult { Page = Math.Max(1, page), Limit = Math.Clamp(limit, 1, 50) };
+
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 50);
+        var (items, totalCount) = await _transferRepository.GetPagedByUserAsync(currentUserId, type, safePage, safeLimit);
+
+        return new TicketTransferPageResult
+        {
+            Items = items,
+            TotalItems = totalCount,
+            Page = safePage,
+            Limit = safeLimit
+        };
     }
 
     public async Task<RewardTicketGenerateResult> GenerateTicketsAsync(

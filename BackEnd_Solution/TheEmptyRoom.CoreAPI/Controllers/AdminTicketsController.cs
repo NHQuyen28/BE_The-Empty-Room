@@ -280,7 +280,11 @@ public class AdminTicketsController : ControllerBase
         RedeemedItemKey = ticket.RedeemedItemKey,
         RevokedByAdminId = ticket.RevokedByAdminId,
         RevokedAt = ticket.RevokedAt,
-        RevokeReason = ticket.RevokeReason
+        RevokeReason = ticket.RevokeReason,
+        LastGiftedByUserId = ticket.LastGiftedByUserId,
+        LastGiftedByUsername = ticket.LastGiftedByUsername,
+        LastGiftedAt = ticket.LastGiftedAt,
+        TransferCount = ticket.TransferCount
     };
 }
 

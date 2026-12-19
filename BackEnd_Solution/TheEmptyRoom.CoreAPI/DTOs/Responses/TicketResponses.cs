@@ -18,6 +18,47 @@ public class MyTicketKeyResponse
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? ClaimedAt { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? GiftedByUsername { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? GiftedAt { get; set; }
+}
+
+public class MyTicketItemResponse
+{
+    public string TicketId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public DateTime? ClaimedAt { get; set; }
+    public string? GiftedByUserId { get; set; }
+    public string? GiftedByUsername { get; set; }
+    public DateTime? GiftedAt { get; set; }
+    public int TransferCount { get; set; }
+}
+
+public class SendTicketToFriendResponse
+{
+    public string TicketId { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string ToUserId { get; set; } = string.Empty;
+    public string ToUsername { get; set; } = string.Empty;
+    public string? Message { get; set; }
+    public DateTime TransferredAt { get; set; }
+}
+
+public class TicketTransferItemResponse
+{
+    public string Id { get; set; } = string.Empty;
+    public string TicketId { get; set; } = string.Empty;
+    public string TicketCode { get; set; } = string.Empty;
+    public string FromUserId { get; set; } = string.Empty;
+    public string FromUsername { get; set; } = string.Empty;
+    public string ToUserId { get; set; } = string.Empty;
+    public string ToUsername { get; set; } = string.Empty;
+    public string Direction { get; set; } = string.Empty; // "sent" | "received"
+    public string? Message { get; set; }
+    public DateTime TransferredAt { get; set; }
 }
 
 public class RedeemTicketResponse
@@ -55,6 +96,10 @@ public class AdminTicketItemResponse
     public string? RevokedByAdminId { get; set; }
     public DateTime? RevokedAt { get; set; }
     public string? RevokeReason { get; set; }
+    public string? LastGiftedByUserId { get; set; }
+    public string? LastGiftedByUsername { get; set; }
+    public DateTime? LastGiftedAt { get; set; }
+    public int TransferCount { get; set; }
 }
 
 public class AdminTicketSummaryResponse

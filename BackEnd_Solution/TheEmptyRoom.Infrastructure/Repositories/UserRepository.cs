@@ -665,4 +665,37 @@ public class UserRepository : IUserRepository
             .Limit(limit)
             .ToListAsync();
     }
+
+    public async Task<List<User>> GetByIdsAsync(IReadOnlyCollection<string> ids)
+    {
+        var validIds = ids.Where(id => ObjectId.TryParse(id, out _)).Distinct(StringComparer.Ordinal).ToList();
+        if (validIds.Count == 0)
+            return new List<User>();
+
+        return await _context.Users
+            .Find(Builders<User>.Filter.In(u => u.Id, validIds))
+            .ToListAsync();
+    }
+
+    public async Task<List<User>> SearchActiveByUsernameAsync(string keyword, string excludeUserId, int limit)
+    {
+        var clean = (keyword ?? string.Empty).Trim();
+        if (clean.Length < 2)
+            return new List<User>();
+
+        var safeLimit = Math.Clamp(limit, 1, 20);
+        var regex = new BsonRegularExpression(Regex.Escape(clean), "i");
+        var fb = Builders<User>.Filter;
+
+        var filter = fb.And(
+            fb.Eq(u => u.Status, "ACTIVE"),
+            fb.Ne(u => u.Id, excludeUserId),
+            fb.Regex(u => u.Username, regex));
+
+        return await _context.Users
+            .Find(filter)
+            .Sort(Builders<User>.Sort.Ascending(u => u.Username))
+            .Limit(safeLimit)
+            .ToListAsync();
+    }
 }

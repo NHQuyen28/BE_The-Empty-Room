@@ -31,6 +31,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
     public InMemoryAdminAuditLogRepository AdminAuditLogs { get; } = new();
     public InMemoryPaymentReconciliationRepository PaymentReconciliations { get; } = new();
     public InMemoryRewardTicketRepository RewardTickets { get; } = new();
+    public InMemoryFriendshipRepository Friendships { get; } = new();
+    public InMemoryTicketTransferRepository TicketTransfers { get; } = new();
     public InMemoryDatabaseHealthChecker HealthChecker { get; } = new();
     public InMemoryPaymentRepository Payments { get; } = new();
     public InMemorySkinRepository Skins { get; } = new();
@@ -86,6 +88,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.RemoveAll<IAdminAuditLogRepository>();
             services.RemoveAll<IPaymentReconciliationRepository>();
             services.RemoveAll<IRewardTicketRepository>();
+            services.RemoveAll<IFriendshipRepository>();
+            services.RemoveAll<ITicketTransferRepository>();
             services.RemoveAll<IDatabaseHealthChecker>();
             services.RemoveAll<IPaymentRepository>();
             services.RemoveAll<ISkinRepository>();
@@ -100,6 +104,8 @@ public class WebPlatformTestFactory : WebApplicationFactory<Program>
             services.AddSingleton<IAdminAuditLogRepository>(AdminAuditLogs);
             services.AddSingleton<IPaymentReconciliationRepository>(PaymentReconciliations);
             services.AddSingleton<IRewardTicketRepository>(RewardTickets);
+            services.AddSingleton<IFriendshipRepository>(Friendships);
+            services.AddSingleton<ITicketTransferRepository>(TicketTransfers);
             services.AddSingleton<IDatabaseHealthChecker>(HealthChecker);
             services.AddSingleton<IPaymentRepository>(Payments);
             services.AddSingleton<ISkinRepository>(Skins);
@@ -674,6 +680,27 @@ public class InMemoryUserRepository : IUserRepository
     }
     public Task<List<User>> GetRecentUsersAsync(int limit) =>
         Task.FromResult(_store.Values.OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id, StringComparer.Ordinal).Take(limit).ToList());
+
+    public Task<List<User>> GetByIdsAsync(IReadOnlyCollection<string> ids)
+    {
+        var set = ids.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
+        return Task.FromResult(_store.Values.Where(u => u.Id != null && set.Contains(u.Id)).ToList());
+    }
+
+    public Task<List<User>> SearchActiveByUsernameAsync(string keyword, string excludeUserId, int limit)
+    {
+        var clean = (keyword ?? string.Empty).Trim();
+        if (clean.Length < 2) return Task.FromResult(new List<User>());
+        var safeLimit = Math.Clamp(limit, 1, 20);
+        return Task.FromResult(_store.Values
+            .Where(u =>
+                string.Equals(u.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(u.Id, excludeUserId, StringComparison.Ordinal) &&
+                u.Username.Contains(clean, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(u => u.Username, StringComparer.OrdinalIgnoreCase)
+            .Take(safeLimit)
+            .ToList());
+    }
 }
 
 public class InMemoryOtpTokenRepository : IOtpTokenRepository
@@ -1598,7 +1625,7 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
     private readonly ConcurrentDictionary<string, RewardTicket> _store = new();
     private readonly object _lock = new();
 
-    public Task<RewardTicket?> GetByIdAsync(string id)
+    public Task<RewardTicket?> GetByIdAsync(string id, IClientSessionHandle? session = null)
     {
         if (!ObjectId.TryParse(id, out _)) return Task.FromResult<RewardTicket?>(null);
         return Task.FromResult(_store.TryGetValue(id, out var t) ? t : null);
@@ -1620,6 +1647,73 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
                 string.Equals(t.ClaimedByUserId, userId, StringComparison.Ordinal) &&
                 string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal));
             return Task.FromResult(found);
+        }
+    }
+
+    public Task<List<RewardTicket>> GetAllActiveClaimedByUserAsync(string userId, IClientSessionHandle? session = null)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return Task.FromResult(new List<RewardTicket>());
+        lock (_lock)
+        {
+            var found = _store.Values
+                .Where(t =>
+                    string.Equals(t.ClaimedByUserId, userId, StringComparison.Ordinal) &&
+                    string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal))
+                .OrderByDescending(t => t.ClaimedAt)
+                .ThenByDescending(t => t.Id, StringComparer.Ordinal)
+                .ToList();
+            return Task.FromResult(found);
+        }
+    }
+
+    public Task<RewardTicket?> TryTransferOwnershipAsync(
+        string? ticketId,
+        string? code,
+        string fromUserId,
+        string fromUsername,
+        string toUserId,
+        string toUsername,
+        DateTime transferredAt,
+        IClientSessionHandle? session = null)
+    {
+        lock (_lock)
+        {
+            RewardTicket? ticket = null;
+            if (!string.IsNullOrWhiteSpace(ticketId) && ObjectId.TryParse(ticketId.Trim(), out _))
+            {
+                _store.TryGetValue(ticketId.Trim(), out ticket);
+            }
+            else if (!string.IsNullOrWhiteSpace(code))
+            {
+                var normalized = code.Trim().ToUpperInvariant();
+                ticket = _store.Values.FirstOrDefault(t => string.Equals(t.Code, normalized, StringComparison.Ordinal));
+            }
+
+            if (ticket is null ||
+                !string.Equals(ticket.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal) ||
+                !string.Equals(ticket.ClaimedByUserId, fromUserId, StringComparison.Ordinal))
+            {
+                return Task.FromResult<RewardTicket?>(null);
+            }
+
+            // Enforce Option (b) partial unique index ux_tickets_active_claimed_by_user
+            if (_store.Values.Any(t =>
+                    !string.Equals(t.Id, ticket.Id, StringComparison.Ordinal) &&
+                    string.Equals(t.ClaimedByUserId, toUserId, StringComparison.Ordinal) &&
+                    string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal)))
+            {
+                throw new TheEmptyRoom.Infrastructure.Exceptions.DuplicateActiveTicketClaimException(
+                    "Recipient already holds an active claimed ticket.");
+            }
+
+            ticket.ClaimedByUserId = toUserId;
+            ticket.ClaimedByUsername = toUsername;
+            ticket.ClaimedAt = transferredAt;
+            ticket.LastGiftedByUserId = fromUserId;
+            ticket.LastGiftedByUsername = fromUsername;
+            ticket.LastGiftedAt = transferredAt;
+            ticket.TransferCount += 1;
+            return Task.FromResult<RewardTicket?>(ticket);
         }
     }
 
@@ -1666,7 +1760,9 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
         {
             var ticket = _store.Values.FirstOrDefault(t =>
                 string.Equals(t.Code, normalizedCode, StringComparison.Ordinal) &&
-                RewardTicketStatus.RedeemableStatuses.Contains(t.Status, StringComparer.Ordinal));
+                (string.Equals(t.Status, RewardTicketStatus.Available, StringComparison.Ordinal) ||
+                 (string.Equals(t.Status, RewardTicketStatus.Claimed, StringComparison.Ordinal) &&
+                  string.Equals(t.ClaimedByUserId, userId, StringComparison.Ordinal))));
 
             if (ticket == null) return Task.FromResult<RewardTicket?>(null);
 
@@ -1874,6 +1970,188 @@ public class InMemoryRewardTicketRepository : IRewardTicketRepository
                     t.RedeemedItemKey = state.RedeemedItemKey;
                 }
             }
+        }
+    }
+}
+
+public class InMemoryFriendshipRepository : IFriendshipRepository
+{
+    private readonly ConcurrentDictionary<string, Friendship> _store = new();
+    private readonly object _lock = new();
+
+    public Task<Friendship?> GetByIdAsync(string id, IClientSessionHandle? session = null)
+    {
+        if (!ObjectId.TryParse(id, out _)) return Task.FromResult<Friendship?>(null);
+        return Task.FromResult(_store.TryGetValue(id, out var f) ? f : null);
+    }
+
+    public Task<Friendship?> GetByPairKeyAsync(string userPairKey, IClientSessionHandle? session = null)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_store.Values.FirstOrDefault(f => string.Equals(f.UserPairKey, userPairKey, StringComparison.Ordinal)));
+        }
+    }
+
+    public Task<bool> AreFriendsAsync(string userId1, string userId2, IClientSessionHandle? session = null)
+    {
+        var pairKey = Friendship.BuildPairKey(userId1, userId2);
+        lock (_lock)
+        {
+            return Task.FromResult(_store.Values.Any(f =>
+                string.Equals(f.UserPairKey, pairKey, StringComparison.Ordinal) &&
+                string.Equals(f.Status, FriendshipStatus.Accepted, StringComparison.Ordinal)));
+        }
+    }
+
+    public Task<List<Friendship>> GetByUserAndTargetsAsync(string currentUserId, IReadOnlyCollection<string> targetUserIds)
+    {
+        var pairKeys = targetUserIds
+            .Where(id => !string.IsNullOrWhiteSpace(id) && !string.Equals(id, currentUserId, StringComparison.Ordinal))
+            .Select(id => Friendship.BuildPairKey(currentUserId, id))
+            .ToHashSet(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            return Task.FromResult(_store.Values.Where(f => pairKeys.Contains(f.UserPairKey)).ToList());
+        }
+    }
+
+    public Task<List<Friendship>> GetAcceptedByUserAsync(string userId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_store.Values
+                .Where(f =>
+                    string.Equals(f.Status, FriendshipStatus.Accepted, StringComparison.Ordinal) &&
+                    (string.Equals(f.RequesterId, userId, StringComparison.Ordinal) || string.Equals(f.AddresseeId, userId, StringComparison.Ordinal)))
+                .OrderByDescending(f => f.AcceptedAt ?? f.CreatedAt)
+                .ToList());
+        }
+    }
+
+    public Task<List<Friendship>> GetPendingByUserAsync(string userId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_store.Values
+                .Where(f =>
+                    string.Equals(f.Status, FriendshipStatus.Pending, StringComparison.Ordinal) &&
+                    (string.Equals(f.RequesterId, userId, StringComparison.Ordinal) || string.Equals(f.AddresseeId, userId, StringComparison.Ordinal)))
+                .OrderByDescending(f => f.CreatedAt)
+                .ThenByDescending(f => f.Id, StringComparer.Ordinal)
+                .ToList());
+        }
+    }
+
+    public Task<Friendship> CreateAsync(Friendship friendship)
+    {
+        lock (_lock)
+        {
+            if (_store.Values.Any(f => string.Equals(f.UserPairKey, friendship.UserPairKey, StringComparison.Ordinal)))
+            {
+                throw new TheEmptyRoom.Infrastructure.Exceptions.DuplicateFriendshipException(
+                    $"Friendship pair '{friendship.UserPairKey}' already exists.");
+            }
+            friendship.Id ??= ObjectId.GenerateNewId().ToString();
+            _store[friendship.Id] = friendship;
+            return Task.FromResult(friendship);
+        }
+    }
+
+    public Task<Friendship?> TryAcceptAsync(string friendshipId, string addresseeId, DateTime acceptedAt)
+    {
+        if (!ObjectId.TryParse(friendshipId, out _)) return Task.FromResult<Friendship?>(null);
+        lock (_lock)
+        {
+            if (!_store.TryGetValue(friendshipId, out var f)) return Task.FromResult<Friendship?>(null);
+            if (!string.Equals(f.AddresseeId, addresseeId, StringComparison.Ordinal) ||
+                !string.Equals(f.Status, FriendshipStatus.Pending, StringComparison.Ordinal))
+            {
+                return Task.FromResult<Friendship?>(null);
+            }
+
+            f.Status = FriendshipStatus.Accepted;
+            f.AcceptedAt = acceptedAt;
+            f.UpdatedAt = acceptedAt;
+            return Task.FromResult<Friendship?>(f);
+        }
+    }
+
+    public Task<Friendship?> TryAutoAcceptByPairKeyAsync(string userPairKey, string expectedRequesterId, DateTime acceptedAt)
+    {
+        lock (_lock)
+        {
+            var f = _store.Values.FirstOrDefault(x =>
+                string.Equals(x.UserPairKey, userPairKey, StringComparison.Ordinal) &&
+                string.Equals(x.RequesterId, expectedRequesterId, StringComparison.Ordinal) &&
+                string.Equals(x.Status, FriendshipStatus.Pending, StringComparison.Ordinal));
+            if (f is null) return Task.FromResult<Friendship?>(null);
+
+            f.Status = FriendshipStatus.Accepted;
+            f.AcceptedAt = acceptedAt;
+            f.UpdatedAt = acceptedAt;
+            return Task.FromResult<Friendship?>(f);
+        }
+    }
+
+    public Task<bool> DeleteByIdAsync(string friendshipId)
+    {
+        if (!ObjectId.TryParse(friendshipId, out _)) return Task.FromResult(false);
+        return Task.FromResult(_store.TryRemove(friendshipId, out _));
+    }
+
+    public Task<bool> DeleteAcceptedByPairKeyAsync(string userPairKey)
+    {
+        lock (_lock)
+        {
+            var match = _store.Values.FirstOrDefault(f =>
+                string.Equals(f.UserPairKey, userPairKey, StringComparison.Ordinal) &&
+                string.Equals(f.Status, FriendshipStatus.Accepted, StringComparison.Ordinal));
+            if (match?.Id is null) return Task.FromResult(false);
+            return Task.FromResult(_store.TryRemove(match.Id, out _));
+        }
+    }
+}
+
+public class InMemoryTicketTransferRepository : ITicketTransferRepository
+{
+    private readonly ConcurrentDictionary<string, TicketTransfer> _store = new();
+    private readonly object _lock = new();
+
+    public Task<TicketTransfer> InsertAsync(TicketTransfer transfer, IClientSessionHandle? session = null)
+    {
+        lock (_lock)
+        {
+            transfer.Id ??= ObjectId.GenerateNewId().ToString();
+            if (transfer.TransferredAt == default) transfer.TransferredAt = DateTime.UtcNow;
+            _store[transfer.Id] = transfer;
+            return Task.FromResult(transfer);
+        }
+    }
+
+    public Task<(List<TicketTransfer> Items, long TotalCount)> GetPagedByUserAsync(
+        string userId,
+        string? type = "all",
+        int page = 1,
+        int limit = 20)
+    {
+        var safePage = Math.Max(1, page);
+        var safeLimit = Math.Clamp(limit, 1, 50);
+        var normalizedType = (type ?? "all").Trim().ToLowerInvariant();
+        lock (_lock)
+        {
+            IEnumerable<TicketTransfer> q = _store.Values;
+            q = normalizedType switch
+            {
+                "sent" => q.Where(t => string.Equals(t.FromUserId, userId, StringComparison.Ordinal)),
+                "received" => q.Where(t => string.Equals(t.ToUserId, userId, StringComparison.Ordinal)),
+                _ => q.Where(t =>
+                    string.Equals(t.FromUserId, userId, StringComparison.Ordinal) ||
+                    string.Equals(t.ToUserId, userId, StringComparison.Ordinal))
+            };
+
+            var ordered = q.OrderByDescending(t => t.TransferredAt).ThenByDescending(t => t.Id, StringComparer.Ordinal).ToList();
+            return Task.FromResult((ordered.Skip((safePage - 1) * safeLimit).Take(safeLimit).ToList(), ordered.LongCount()));
         }
     }
 }

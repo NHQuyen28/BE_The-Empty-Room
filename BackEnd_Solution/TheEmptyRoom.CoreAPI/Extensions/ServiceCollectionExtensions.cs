@@ -66,6 +66,9 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IAdminAuditLogRepository, AdminAuditLogRepository>();
         services.AddScoped<IPaymentReconciliationRepository, PaymentReconciliationRepository>();
         services.AddScoped<IRewardTicketRepository, RewardTicketRepository>();
+        services.AddScoped<IFriendshipRepository, FriendshipRepository>();
+        services.AddScoped<ITicketTransferRepository, TicketTransferRepository>();
+        services.AddScoped<IFriendService, FriendService>();
         services.AddScoped<IRewardTicketService, RewardTicketService>();
         services.AddScoped<IOtpService, OtpService>();
         services.AddScoped<ISessionService, SessionService>();

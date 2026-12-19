@@ -23,6 +23,15 @@ public static class AuthErrorCodes
     public const string ReconciliationNotFound = "RECONCILIATION_NOT_FOUND";
     public const string ReconciliationAlreadyResolved = "RECONCILIATION_ALREADY_RESOLVED";
     public const string ReconciliationInvalidType = "RECONCILIATION_INVALID_TYPE";
+    public const string FriendSelfRequest = "FRIEND_SELF_REQUEST";
+    public const string UserNotAvailable = "USER_NOT_AVAILABLE";
+    public const string AlreadyFriends = "ALREADY_FRIENDS";
+    public const string FriendRequestAlreadySent = "FRIEND_REQUEST_ALREADY_SENT";
+    public const string NotFriends = "NOT_FRIENDS";
+    public const string TicketSelfTransfer = "TICKET_SELF_TRANSFER";
+    public const string RecipientNotAvailable = "RECIPIENT_NOT_AVAILABLE";
+    public const string TicketNotOwned = "TICKET_NOT_OWNED";
+    public const string FriendAlreadyHasTicket = "FRIEND_ALREADY_HAS_TICKET";
 }
 
 public class ApiResponse<T>

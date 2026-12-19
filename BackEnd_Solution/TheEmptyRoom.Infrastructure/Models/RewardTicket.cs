@@ -80,6 +80,21 @@ public class RewardTicket
     [BsonElement("revokeReason")]
     [BsonIgnoreIfNull]
     public string? RevokeReason { get; set; }
+
+    [BsonElement("lastGiftedByUserId")]
+    [BsonIgnoreIfNull]
+    public string? LastGiftedByUserId { get; set; }
+
+    [BsonElement("lastGiftedByUsername")]
+    [BsonIgnoreIfNull]
+    public string? LastGiftedByUsername { get; set; }
+
+    [BsonElement("lastGiftedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? LastGiftedAt { get; set; }
+
+    [BsonElement("transferCount")]
+    public int TransferCount { get; set; }
 }
 
 public sealed class RewardTicketStatusSummary
@@ -103,6 +118,8 @@ public sealed class RewardTicketMyKeyResult
     public string Status { get; init; } = "NO_KEY"; // "HAS_UNUSED_KEY" | "NO_KEY"
     public string? Code { get; init; }
     public DateTime? ClaimedAt { get; init; }
+    public string? GiftedByUsername { get; init; }
+    public DateTime? GiftedAt { get; init; }
 }
 
 public sealed class RewardTicketRedeemResult

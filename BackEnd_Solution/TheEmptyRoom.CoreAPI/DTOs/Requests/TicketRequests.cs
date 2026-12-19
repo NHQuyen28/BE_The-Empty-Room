@@ -39,3 +39,19 @@ public class RevokeBatchTicketsRequest
     public string? Reason { get; set; }
 }
 
+public class SendTicketToFriendRequest
+{
+    [StringLength(64)]
+    public string? TicketId { get; set; }
+
+    [StringLength(32)]
+    public string? Code { get; set; }
+
+    [Required(ErrorMessage = "friendUserId là bắt buộc.")]
+    [StringLength(64)]
+    public string FriendUserId { get; set; } = string.Empty;
+
+    [StringLength(120, ErrorMessage = "Lời nhắn tối đa 120 ký tự.")]
+    public string? Message { get; set; }
+}
+

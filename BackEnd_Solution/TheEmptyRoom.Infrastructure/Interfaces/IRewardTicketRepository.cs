@@ -5,10 +5,20 @@ namespace TheEmptyRoom.Infrastructure.Interfaces;
 
 public interface IRewardTicketRepository
 {
-    Task<RewardTicket?> GetByIdAsync(string id);
+    Task<RewardTicket?> GetByIdAsync(string id, IClientSessionHandle? session = null);
     Task<RewardTicket?> GetByCodeAsync(string code, IClientSessionHandle? session = null);
     Task<RewardTicket?> GetActiveClaimedByUserAsync(string userId, IClientSessionHandle? session = null);
+    Task<List<RewardTicket>> GetAllActiveClaimedByUserAsync(string userId, IClientSessionHandle? session = null);
     Task<RewardTicket?> TryClaimNextAvailableAsync(string userId, string username);
+    Task<RewardTicket?> TryTransferOwnershipAsync(
+        string? ticketId,
+        string? code,
+        string fromUserId,
+        string fromUsername,
+        string toUserId,
+        string toUsername,
+        DateTime transferredAt,
+        IClientSessionHandle? session = null);
     Task<RewardTicket?> TryMarkRedeemedAsync(
         string code,
         string userId,

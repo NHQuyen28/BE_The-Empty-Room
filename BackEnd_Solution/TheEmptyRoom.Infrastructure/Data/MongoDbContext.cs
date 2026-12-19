@@ -66,6 +66,12 @@ public class MongoDbContext
     public IMongoCollection<RewardTicket> RewardTickets =>
         _database.GetCollection<RewardTicket>(_settings.RewardTicketsCollectionName);
 
+    public IMongoCollection<Friendship> Friendships =>
+        _database.GetCollection<Friendship>(_settings.FriendshipsCollectionName);
+
+    public IMongoCollection<TicketTransfer> TicketTransfers =>
+        _database.GetCollection<TicketTransfer>(_settings.TicketTransfersCollectionName);
+
     public IMongoClient Client => _client;
 
     public IMongoDatabase Database => _database;
@@ -418,6 +424,60 @@ public class MongoDbContext
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "RewardTickets index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var friendshipPairKeys = Builders<Friendship>.IndexKeys.Ascending(f => f.UserPairKey);
+            var friendshipRequesterKeys = Builders<Friendship>.IndexKeys
+                .Ascending(f => f.RequesterId)
+                .Ascending(f => f.Status)
+                .Descending(f => f.CreatedAt);
+            var friendshipAddresseeKeys = Builders<Friendship>.IndexKeys
+                .Ascending(f => f.AddresseeId)
+                .Ascending(f => f.Status)
+                .Descending(f => f.CreatedAt);
+
+            Friendships.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<Friendship>(
+                    friendshipPairKeys,
+                    new CreateIndexOptions { Unique = true, Name = "ux_friendships_pair_key" }),
+                new CreateIndexModel<Friendship>(
+                    friendshipRequesterKeys,
+                    new CreateIndexOptions { Name = "ix_friendships_requester_status_created" }),
+                new CreateIndexModel<Friendship>(
+                    friendshipAddresseeKeys,
+                    new CreateIndexOptions { Name = "ix_friendships_addressee_status_created" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Friendships index creation skipped or encountered an issue.");
+        }
+
+        try
+        {
+            var transferFromKeys = Builders<TicketTransfer>.IndexKeys
+                .Ascending(t => t.FromUserId)
+                .Descending(t => t.TransferredAt);
+            var transferToKeys = Builders<TicketTransfer>.IndexKeys
+                .Ascending(t => t.ToUserId)
+                .Descending(t => t.TransferredAt);
+
+            TicketTransfers.Indexes.CreateMany(new[]
+            {
+                new CreateIndexModel<TicketTransfer>(
+                    transferFromKeys,
+                    new CreateIndexOptions { Name = "ix_ticket_transfers_from_at" }),
+                new CreateIndexModel<TicketTransfer>(
+                    transferToKeys,
+                    new CreateIndexOptions { Name = "ix_ticket_transfers_to_at" })
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "TicketTransfers index creation skipped or encountered an issue.");
         }
     }
 

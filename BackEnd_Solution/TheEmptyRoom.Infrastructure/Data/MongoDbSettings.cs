@@ -15,4 +15,6 @@ public class MongoDbSettings
     public string AdminAuditLogsCollectionName { get; set; } = "admin_audit_logs";
     public string PaymentReconciliationsCollectionName { get; set; } = "payment_reconciliations";
     public string RewardTicketsCollectionName { get; set; } = "reward_tickets";
+    public string FriendshipsCollectionName { get; set; } = "friendships";
+    public string TicketTransfersCollectionName { get; set; } = "ticket_transfers";
 }
